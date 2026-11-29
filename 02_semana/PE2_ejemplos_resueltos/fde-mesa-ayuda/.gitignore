@@ -1,5 +1,6 @@
 # Secretos: nunca al repositorio
 .env
+.env.example
 
 # Entorno y cachés de Python
 .venv/
