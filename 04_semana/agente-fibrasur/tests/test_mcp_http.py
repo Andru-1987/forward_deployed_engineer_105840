@@ -2,11 +2,6 @@
 import asyncio
 import json
 import os
-import socket
-import subprocess
-import sys
-import time
-from pathlib import Path
 
 import httpx
 import pytest
@@ -15,8 +10,9 @@ from mcp.client.streamable_http import streamablehttp_client  # v1.30: renombrad
 
 from agente.login import obtener_token
 
+# El fixture `url_mcp` (servidor MCP HTTP en un puerto libre) vive en conftest.py: lo comparten varios tests.
+
 API_URL = os.getenv("API_URL", "http://localhost:8080")
-RAIZ = Path(__file__).resolve().parent.parent
 
 
 def _api_arriba() -> bool:
@@ -27,35 +23,6 @@ def _api_arriba() -> bool:
 
 
 pytestmark = pytest.mark.skipif(not _api_arriba(), reason="API legacy no disponible en " + API_URL)
-
-
-def _puerto_libre() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-@pytest.fixture(scope="module")
-def url_mcp():
-    puerto = _puerto_libre()
-    # Se deja un API_TOKEN válido en el entorno a propósito: en HTTP NO debe usarse.
-    env = {**os.environ, "API_URL": API_URL, "API_TOKEN": obtener_token("admin", API_URL)}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "mcp_server.server", "--transport", "http", "--port", str(puerto)],
-        cwd=RAIZ, env=env, stderr=subprocess.DEVNULL,
-    )
-    for _ in range(50):
-        try:
-            socket.create_connection(("127.0.0.1", puerto), timeout=0.2).close()
-            break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        pytest.fail("el servidor MCP HTTP no arrancó")
-    yield f"http://127.0.0.1:{puerto}/mcp"
-    proc.terminate()
-    proc.wait(timeout=5)
 
 
 async def _llamar(url: str, token: str | None, tool: str, args: dict):

@@ -12,7 +12,9 @@ class EstadoAgente(TypedDict, total=False):
     usuario: str                       # quién pregunta: su rol filtra el RAG (ACL de la Semana 3)
     pasos: int                         # cuántas veces pasamos por "decidir" (freno de bucles)
     pendiente_aprobacion: dict | None  # escritura propuesta esperando a un humano (llega en T6)
-    evidencia: list[dict]              # fragmentos recuperados: [{fragmento_id, documento, seccion, texto}]
+    evidencia: list[dict]              # fragmentos [{fragmento_id, documento, seccion, texto}] o datos de la API
+                                       # [{"fuente": "mcp", "tool", "datos"}]
+    accion: dict | None                # tool MCP decidida: {"tool": ..., "args": {...}} (nunca el token)
     respuesta: str                     # texto final para el usuario
     historial: Annotated[list[str], operator.add]  # traza de nodos visitados
     camino: str                        # última decisión validada (ver decision.py)
@@ -26,6 +28,7 @@ def estado_inicial(pregunta: str, usuario: str) -> EstadoAgente:
         "pasos": 0,
         "pendiente_aprobacion": None,
         "evidencia": [],
+        "accion": None,
         "respuesta": "",
         "historial": [],
         "camino": "",
