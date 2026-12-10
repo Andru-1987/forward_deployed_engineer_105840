@@ -1,8 +1,8 @@
 """Cliente MCP del agente, con langchain-mcp-adapters: stdio o streamable HTTP por configuración.
 
 Lo único que cambia entre transportes es el dict de conexión (ver `crear_cliente_mcp`).
-El grafo solo recibe `llamar_tool(nombre, args)` y el conjunto `tools_lectura`:
-nunca ve el token, que queda guardado dentro de la conexión.
+El grafo solo recibe `llamar_tool(nombre, args)` y los conjuntos `tools_lectura` / `tools_escritura`:
+nunca ve el token, que queda guardado dentro de la conexión (y se renueva acá si vence).
 
     mcp = await herramientas_para("ana.soporte", "stdio")            # o "http" (servidor ya levantado)
     await mcp.llamar_tool("listar_tickets", {"cod_cliente": 2})       # -> dict con los datos
@@ -11,7 +11,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Awaitable, Callable, Literal
 
 from langchain_core.tools import BaseTool, ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -63,15 +63,43 @@ def crear_cliente_mcp(transporte: Literal["stdio", "http"], token: str, url: str
     return MultiServerMCPClient({SERVIDOR: conexion}, handle_tool_errors=False)
 
 
-class HerramientasMCP:
-    """Las tools del servidor, cargadas UNA vez (tools/list). Cada llamada abre su propia sesión MCP."""
+Reconectar = Callable[[], Awaitable[list[BaseTool]]]  # renueva el token y devuelve las tools con el token nuevo
 
-    def __init__(self, tools: list[BaseTool]):
+
+class HerramientasMCP:
+    """Las tools del servidor, cargadas UNA vez (tools/list). Cada llamada abre su propia sesión MCP.
+
+    `reconectar` (opcional): si la API responde E-108 (token vencido), se llama UNA vez para renovar
+    el token y rearmar las tools, y se reintenta la MISMA llamada una sola vez.
+    """
+
+    def __init__(self, tools: list[BaseTool], reconectar: Reconectar | None = None):
+        self._reconectar = reconectar
+        self._cargar(tools)
+
+    def _cargar(self, tools: list[BaseTool]) -> None:
         self._tools = {t.name: t for t in tools}
         # El adaptador copia las annotations MCP de cada tool a `tool.metadata` (readOnlyHint, destructiveHint...).
-        self.tools_lectura = {n for n, t in self._tools.items() if (t.metadata or {}).get("readOnlyHint") is True}
+        # Sin annotation clara una tool no entra en NINGUNA lista: ni se lee ni se escribe con ella.
+        hint = {n: (t.metadata or {}).get("readOnlyHint") for n, t in self._tools.items()}
+        self.tools_lectura = {n for n, h in hint.items() if h is True}
+        self.tools_escritura = {n for n, h in hint.items() if h is False}
 
     async def llamar_tool(self, nombre: str, args: dict) -> dict:
+        try:
+            return await self._llamar(nombre, args)
+        except ErrorHerramienta as e:
+            if e.codigo != "E-108" or self._reconectar is None:
+                raise
+        # Token vencido: la API lo rechazó ANTES de hacer nada, así que reintentar (incluso una escritura
+        # ya aprobada) es seguro. Una sola vez: si vuelve a fallar, el error sigue su curso normal.
+        try:
+            self._cargar(await self._reconectar())
+        except Exception as e:
+            raise ErrorHerramienta("E-108", f"El token venció y no pude renovarlo ({type(e).__name__}).") from e
+        return await self._llamar(nombre, args)
+
+    async def _llamar(self, nombre: str, args: dict) -> dict:
         if nombre not in self._tools:
             raise ErrorHerramienta("E-MCP", f"La herramienta '{nombre}' no existe en el servidor MCP.")
         try:
@@ -84,11 +112,22 @@ class HerramientasMCP:
         return json.loads(texto)
 
 
-async def cargar_herramientas(cliente: MultiServerMCPClient) -> HerramientasMCP:
-    return HerramientasMCP(await cliente.get_tools())
+async def cargar_herramientas(cliente: MultiServerMCPClient, reconectar: Reconectar | None = None) -> HerramientasMCP:
+    return HerramientasMCP(await cliente.get_tools(), reconectar)
 
 
-async def herramientas_para(usuario: str, transporte: Literal["stdio", "http"], url: str | None = None) -> HerramientasMCP:
-    """Capa de la APLICACIÓN: usuario -> rol -> token (login) -> cliente MCP. El LLM no participa."""
-    token = obtener_token(rol_de(usuario))
-    return await cargar_herramientas(crear_cliente_mcp(transporte, token, url))
+async def herramientas_para(usuario: str, transporte: Literal["stdio", "http"], url: str | None = None,
+                            renovar_token: Callable[[], str] | None = None,
+                            token: str | None = None) -> HerramientasMCP:
+    """Capa de la APLICACIÓN: usuario -> rol -> token (login) -> cliente MCP. El LLM no participa.
+
+    `renovar_token`: callable que hace login de nuevo (p. ej. `lambda: obtener_token(rol)`); se usa ante E-108.
+    `token`: para demos/tests (p. ej. un token ya vencido); por defecto se hace login.
+    """
+    rol = rol_de(usuario)
+    token = token or obtener_token(rol)
+    reconectar = None
+    if renovar_token is not None:
+        async def reconectar() -> list[BaseTool]:
+            return await crear_cliente_mcp(transporte, renovar_token(), url).get_tools()
+    return await cargar_herramientas(crear_cliente_mcp(transporte, token, url), reconectar)

@@ -1,10 +1,12 @@
-"""Grafo del agente FibraSur: decidir -> (rag | mcp_leer) -> decidir -> responder, con freno de pasos.
+"""Grafo del agente FibraSur: decidir -> (rag | mcp_leer | pedir_aprobacion) -> ... -> responder, con freno de pasos.
 
 Todavía SIN LLM: decide un router por reglas (decision.py). El RAG y el MCP se inyectan como
 funciones, así los tests usan fakes y no gastan Cohere ni necesitan la API.
 
 - T4: rag (documentos de la Semana 3, con ACL por usuario).
 - T5: mcp_leer (datos vivos de la API legacy vía MCP, SOLO tools de lectura).
+- T6: escritura con humano en el medio: pedir_aprobacion (`interrupt`) -> mcp_escribir. Necesita un
+  checkpointer (MemorySaver) y correr con `config={"configurable": {"thread_id": ...}}` (ver app.py).
 
     uv run python -m agente.grafo        # imprime el diagrama Mermaid
 """
@@ -12,20 +14,33 @@ import os
 from typing import Awaitable, Callable
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from .decision import Decision, decidir_por_reglas
 from .estado import EstadoAgente, ultima_pregunta
 from .mcp_cliente import ErrorHerramienta
 
 MAX_PASOS = int(os.getenv("AGENTE_MAX_PASOS", "6"))
-MAX_FRAGMENTOS = 4      # evidencia acotada: el prompt (en T7) no crece sin control
+MAX_FRAGMENTOS = 4      # fragmentos que aporta UNA búsqueda en el RAG
+MAX_EVIDENCIA = 8       # evidencia total acumulada (RAG + API): el prompt (en T7) no crece sin control
 MAX_CARACTERES = 600
 MAX_ITEMS = 10          # de una lista de la API (p. ej. tickets) se guardan como mucho 10
 DERIVO = "Lo derivo a una persona."
-CAMINOS_CONECTADOS = ("rag", "mcp_leer", "responder", "derivar")  # proponer_escritura llega en T6
-# Lista por defecto (tests offline). Con el MCP real la app pasa `mcp.tools_lectura`, que sale de la
-# annotation MCP `readOnlyHint` de cada tool (ver mcp_cliente.py): la fuente de verdad es el servidor.
+CAMINOS_CONECTADOS = ("rag", "mcp_leer", "proponer_escritura", "responder", "derivar")
+CAMINOS_MCP = ("mcp_leer", "proponer_escritura")  # sin cliente MCP no están conectados
+APROBAR = "aprobar"     # la ÚNICA respuesta humana que habilita una escritura (comparación exacta)
+# Listas por defecto (tests offline). Con el MCP real la app pasa `mcp.tools_lectura` y `mcp.tools_escritura`,
+# que salen de la annotation MCP `readOnlyHint` de cada tool (ver mcp_cliente.py): la fuente de verdad es el servidor.
 TOOLS_LECTURA = frozenset({"consultar_cliente", "listar_tickets", "consultar_ticket"})
+TOOLS_ESCRITURA = frozenset({"crear_ticket", "actualizar_ticket"})
+# Qué hacer ante cada error de la API (el detalle exacto lo agrega el servidor MCP).
+QUE_HACER = {
+    "E-103": "Tu rol no tiene permiso para esta operación: no lo reintentes.",
+    "E-104": "La API aplicó una regla de negocio: hay que corregir los datos (ver el detalle).",
+    "E-105": "El ticket cambió mientras tanto: volvé a consultar el ticket y pedí la operación de nuevo "
+             "con la versión actual.",
+    "E-108": "El token venció y no se pudo renovar: hay que volver a iniciar sesión.",
+}
 
 BuscarDocs = Callable[[str, str], list[dict]]
 LlamarMcp = Callable[[str, dict], Awaitable[dict]]  # (nombre de la tool, args) -> datos; lanza ErrorHerramienta
@@ -52,10 +67,29 @@ def _linea_ticket(t: dict) -> str:
             f"(cliente {t.get('cod_cliente')}, alta {t.get('fecha_alta')}, versión {t.get('version')})")
 
 
+def _explicar_error(tool: str, e: ErrorHerramienta) -> str:
+    return f"La API respondió con un error al usar {tool}: {e} {QUE_HACER.get(e.codigo, '')}".strip()
+
+
+def resumen_de(tool: str, args: dict) -> str:
+    """Lo que lee el humano antes de aprobar: en castellano, con los datos que se van a mandar."""
+    if tool == "crear_ticket":
+        return (f"Crear un ticket para el cliente {args.get('cod_cliente')} con prioridad "
+                f"{args.get('prioridad', 'media')}: '{args.get('asunto')}'.")
+    if tool == "actualizar_ticket" and args.get("estado") == "cerrado":
+        return (f"Cerrar el ticket {args.get('ticket_id')} (versión {args.get('version')}) "
+                f"con resolución: '{args.get('resolucion')}'.")
+    if tool == "actualizar_ticket":
+        cambios = ", ".join(f"{k}={v!r}" for k, v in args.items() if k not in ("ticket_id", "version"))
+        return f"Modificar el ticket {args.get('ticket_id')} (versión {args.get('version')}): {cambios}."
+    return f"Ejecutar {tool} con {args}."
+
+
 def _lineas_mcp(item: dict) -> list[str]:
     """Un resultado de la API, legible: tickets en una línea cada uno; el resto como `campo: valor`."""
     datos = item["datos"]
-    lineas = [f"- Consulté {item['tool']}:"]
+    verbo = "Ejecuté (con aprobación humana)" if item.get("escritura") else "Consulté"
+    lineas = [f"- {verbo} {item['tool']}:"]
     if isinstance(datos.get("tickets"), list):
         tickets = datos["tickets"]
         total = datos.get("total", len(tickets))
@@ -70,9 +104,10 @@ def _lineas_mcp(item: dict) -> list[str]:
 
 def construir_grafo(buscar_docs: BuscarDocs, llamar_mcp: LlamarMcp | None = None,
                     decidir: Callable = decidir_por_reglas, max_pasos: int = MAX_PASOS, checkpointer=None,
-                    tools_lectura: set[str] | frozenset[str] = TOOLS_LECTURA):
-    # Sin cliente MCP inyectado, el camino mcp_leer no está conectado: se deriva (como en T4).
-    conectados = CAMINOS_CONECTADOS if llamar_mcp else tuple(c for c in CAMINOS_CONECTADOS if c != "mcp_leer")
+                    tools_lectura: set[str] | frozenset[str] = TOOLS_LECTURA,
+                    tools_escritura: set[str] | frozenset[str] = TOOLS_ESCRITURA):
+    # Sin cliente MCP inyectado, los caminos al MCP no están conectados: se deriva (como en T4).
+    conectados = CAMINOS_CONECTADOS if llamar_mcp else tuple(c for c in CAMINOS_CONECTADOS if c not in CAMINOS_MCP)
 
     def nodo_decidir(estado: EstadoAgente) -> dict:
         d = Decision.model_validate(decidir(estado))  # LLM o reglas: el contrato se valida igual
@@ -88,10 +123,11 @@ def construir_grafo(buscar_docs: BuscarDocs, llamar_mcp: LlamarMcp | None = None
         except (PermissionError, RuntimeError) as e:  # sin rol o RAG sin configurar: derivar, no explotar
             return {"evidencia": [], "camino": "derivar", "motivo": f"No pude consultar los documentos ({e}).",
                     "historial": ["rag"]}
-        evidencia = [{"fragmento_id": f["fragmento_id"], "documento": f["documento"],
-                      "seccion": f.get("seccion", ""), "texto": f["texto"][:MAX_CARACTERES]}
-                     for f in fragmentos[:MAX_FRAGMENTOS]]
-        return {"evidencia": evidencia, "historial": ["rag"]}
+        nuevos = [{"fragmento_id": f["fragmento_id"], "documento": f["documento"],
+                   "seccion": f.get("seccion", ""), "texto": f["texto"][:MAX_CARACTERES]}
+                  for f in fragmentos[:MAX_FRAGMENTOS]]
+        # Se SUMA a lo que ya había (p. ej. datos de la API), conservando solo lo último.
+        return {"evidencia": (estado.get("evidencia", []) + nuevos)[-MAX_EVIDENCIA:], "historial": ["rag"]}
 
     async def nodo_mcp_leer(estado: EstadoAgente) -> dict:
         def derivar(motivo: str) -> dict:
@@ -106,9 +142,46 @@ def construir_grafo(buscar_docs: BuscarDocs, llamar_mcp: LlamarMcp | None = None
         try:
             datos = await llamar_mcp(tool, accion.get("args", {}))  # el token NO pasa por acá: vive en el cliente MCP
         except ErrorHerramienta as e:  # error de la API ya traducido ("[E-103] ... no reintentar ...")
-            return derivar(f"La API respondió con un error al usar {tool}: {e}")
+            return derivar(_explicar_error(tool, e))
         item = {"fuente": "mcp", "tool": tool, "datos": _acotar(datos)}
-        return {"evidencia": (estado.get("evidencia", []) + [item])[-MAX_FRAGMENTOS:], "historial": ["mcp_leer"]}
+        return {"evidencia": (estado.get("evidencia", []) + [item])[-MAX_EVIDENCIA:], "historial": ["mcp_leer"]}
+
+    def nodo_pedir_aprobacion(estado: EstadoAgente) -> dict:
+        """Pausa el grafo y espera a un humano. OJO: al reanudar, este nodo se vuelve a correr DESDE EL
+        PRINCIPIO (y `interrupt` devuelve la respuesta humana). Por eso antes del `interrupt` no hay efectos."""
+        accion = estado.get("accion") or {}
+        tool, args = accion.get("tool"), accion.get("args", {})
+        if tool not in tools_escritura:  # no se pide aprobación para algo que no es una escritura conocida
+            return {"pendiente_aprobacion": None, "camino": "derivar", "historial": ["pedir_aprobacion"],
+                    "motivo": f"La herramienta '{tool}' no es una escritura conocida: no la propongo."}
+        propuesta = {"tool": tool, "args": args, "resumen": resumen_de(tool, args), "usuario": estado["usuario"]}
+        decision_humana = interrupt(propuesta)  # <- acá se pausa; al reanudar devuelve "aprobar", "rechazar"...
+        if decision_humana == APROBAR:
+            return {"pendiente_aprobacion": {**propuesta, "aprobada": True}, "camino": "aprobada",
+                    "historial": ["pedir_aprobacion"]}
+        texto = (f"NO se ejecutó {tool}: la operación no fue aprobada, así que no se modificó nada. "
+                 f"({propuesta['resumen']})")
+        return {**_final(texto, "pedir_aprobacion"), "pendiente_aprobacion": None, "camino": "rechazada"}
+
+    async def nodo_mcp_escribir(estado: EstadoAgente) -> dict:
+        """El ÚNICO nodo que escribe. No confía en la topología del grafo: vuelve a chequear todo."""
+        def derivar(motivo: str) -> dict:
+            return {"pendiente_aprobacion": None, "camino": "derivar", "motivo": motivo, "historial": ["mcp_escribir"]}
+
+        pendiente = estado.get("pendiente_aprobacion") or {}
+        if pendiente.get("aprobada") is not True:  # `is True`: un "true" o un 1 no alcanzan
+            return derivar("No hay una escritura aprobada por una persona: no ejecuto nada.")
+        tool = pendiente.get("tool")
+        if tool not in tools_escritura:
+            return derivar(f"La herramienta '{tool}' no es una escritura conocida: no la ejecuto.")
+        try:
+            datos = await llamar_mcp(tool, pendiente.get("args", {}))  # exactamente lo que se aprobó
+        except ErrorHerramienta as e:  # sin reintentos a ciegas (el E-108 ya lo resolvió el cliente MCP)
+            return derivar(f"NO se completó {tool}. " + _explicar_error(tool, e))
+        item = {"fuente": "mcp", "tool": tool, "datos": _acotar(datos), "escritura": True}
+        return {"evidencia": (estado.get("evidencia", []) + [item])[-MAX_EVIDENCIA:],
+                "pendiente_aprobacion": None,  # la aprobación se consume: no sirve para una segunda escritura
+                "historial": ["mcp_escribir"]}
 
     def nodo_responder(estado: EstadoAgente) -> dict:
         evidencia = estado.get("evidencia", [])
@@ -134,26 +207,37 @@ def construir_grafo(buscar_docs: BuscarDocs, llamar_mcp: LlamarMcp | None = None
         camino = estado["camino"]
         if camino in ("responder", "derivar"):
             return camino
-        if estado["pasos"] >= max_pasos:  # los bucles rag/mcp_leer -> decidir no pueden ser infinitos
+        if estado["pasos"] >= max_pasos:  # los bucles rag/mcp_leer/escritura -> decidir no pueden ser infinitos
             return "limite"
-        return camino if camino in conectados else "derivar"
+        if camino not in conectados:
+            return "derivar"
+        return "pedir_aprobacion" if camino == "proponer_escritura" else camino
 
     def despues_de_buscar(estado: EstadoAgente) -> str:
-        """Tras rag o mcp_leer: si algo falló, derivar; si no, volver a decidir."""
+        """Tras rag, mcp_leer o mcp_escribir: si algo falló, derivar; si no, volver a decidir."""
         return "derivar" if estado.get("camino") == "derivar" else "decidir"
+
+    def despues_de_aprobar(estado: EstadoAgente) -> str:
+        """Solo "aprobada" lleva a escribir; rechazada ya dejó su respuesta y termina."""
+        return {"aprobada": "mcp_escribir", "derivar": "derivar"}.get(estado.get("camino"), END)
 
     g = StateGraph(EstadoAgente)
     g.add_node("decidir", nodo_decidir)
     g.add_node("rag", nodo_rag)
     g.add_node("mcp_leer", nodo_mcp_leer)  # async: el grafo se corre con `await grafo.ainvoke(...)`
+    g.add_node("pedir_aprobacion", nodo_pedir_aprobacion)
+    g.add_node("mcp_escribir", nodo_mcp_escribir)
     g.add_node("responder", nodo_responder)
     g.add_node("derivar", nodo_derivar)
     g.add_node("limite", nodo_limite)
 
     g.add_edge(START, "decidir")
-    g.add_conditional_edges("decidir", despues_de_decidir, ["rag", "mcp_leer", "responder", "derivar", "limite"])
+    g.add_conditional_edges("decidir", despues_de_decidir,
+                            ["rag", "mcp_leer", "pedir_aprobacion", "responder", "derivar", "limite"])
     g.add_conditional_edges("rag", despues_de_buscar, ["decidir", "derivar"])
     g.add_conditional_edges("mcp_leer", despues_de_buscar, ["decidir", "derivar"])
+    g.add_conditional_edges("pedir_aprobacion", despues_de_aprobar, ["mcp_escribir", "derivar", END])
+    g.add_conditional_edges("mcp_escribir", despues_de_buscar, ["decidir", "derivar"])
     for nodo in ("responder", "derivar", "limite"):
         g.add_edge(nodo, END)
 
