@@ -1,0 +1,32 @@
+# Postgres (y la API legacy en Go). Solo para desarrollo y clase.
+#   docker compose up -d db        -> solo la base (puerto 5433)
+#   docker compose up -d --build   -> base + API (puerto 8080)
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fibrasur
+      POSTGRES_PASSWORD: fibrasur
+      POSTGRES_DB: fibrasur
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./api-legacy-go/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fibrasur"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./api-legacy-go
+    environment:
+      DATABASE_URL: postgres://fibrasur:fibrasur@db:5432/fibrasur
+      JWT_SECRET: secreto-de-demo-cambiar-en-serio
+      TOKEN_TTL_SECONDS: "300"
+      LATENCIA_MS: "0"
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
