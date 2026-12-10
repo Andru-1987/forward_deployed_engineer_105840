@@ -1,0 +1,16 @@
+[project]
+name = "agente-fibrasur"
+version = "0.1.0"
+description = "Semana 4: agente LangGraph + servidor/cliente MCP sobre la API legacy de FibraSur"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.9,<2",  # v2 renombra FastMCP a MCPServer; el curso usa la v1
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
