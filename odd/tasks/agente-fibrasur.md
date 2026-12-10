@@ -18,7 +18,7 @@ Branch: `feat/semana4-agente-fibrasur`. Carpeta destino: `04_semana/agente-fibra
 - [x] T1 (S1,S2,S3,S9) API Go + Postgres + OAuth2 + /reglas, compose, seed, tests httptest — inline — commit: (a) (ver git log: feat(api): ...)
 - [x] T2 (S4,S5) Servidor MCP stdio + cliente crudo — inline — commit: (b) feat(mcp): stdio server + raw client
 - [x] T3 (S4,S5) Mismo servidor por streamable HTTP con Bearer — inline — commit: (b) feat(mcp): streamable HTTP + Bearer per request
-- [ ] T4 (S6) Grafo mínimo + RAG S3 + MAX_PASOS + Mermaid — inline — commit: (c)
+- [x] T4 (S6) Grafo mínimo + RAG S3 + MAX_PASOS + Mermaid — inline — commit: (c) feat(agent): minimal graph + RAG adapter (offline-tested; RAG real S3 NO corrido E2E: falta ingesta con Cohere)
 - [ ] T5 (S5,S6) Tools MCP con langchain-mcp-adapters (stdio/HTTP por config) — inline — commit: (c)
 - [ ] T6 (S6,S7) interrupt + MemorySaver + ramas aprobada/rechazada + errores 401/403/409 — inline — commit: (c)
 - [ ] T7 (S6,S8) LLM decide con Pydantic; LLM falso en tests; escenarios — inline — commit: (c)
@@ -30,3 +30,4 @@ Branch: `feat/semana4-agente-fibrasur`. Carpeta destino: `04_semana/agente-fibra
 - L3 (usuario, decisiones): MCP en Python + FastMCP; OAuth2 ya en la S4; entorno Docker + Go instalados; entregable: README de clase paso a paso. Aprobó el plan v3 con "dale.".
 - L4 (evidencia): mcp 2.x renombra FastMCP -> MCPServer; se fija `mcp>=1.9,<2` (v1.30). T1 cerrada: 10 tests Go + smoke docker. Slice (a) = 891 líneas (incluye tests, SQL y doc), por encima de ~400: queda como una sola unidad cohesiva (API completa); (b) se separa en commits más chicos.
 - L5 (evidencia T3): en mcp 1.30 un resource con parámetro `ctx` se registra como template -> se usa `mcp.get_context()`. `streamablehttp_client` está deprecado (`streamable_http_client`), se mantiene por compatibilidad con los adapters; anotar en README. En HTTP el token sale SOLO del header (nunca del entorno): probado.
+- L6 (evidencia T4): delegada a gentle-ai-worker por context backstop (151k tokens). Verificado por el parent: 30 passed/1 skipped, solo superficies permitidas. Desvíos aceptados: campos `camino`/`motivo` en el estado, nodo extra `derivar`. PENDIENTE de verificación: adaptador `tools_rag` contra el RAG real (requiere `uv sync --group rag`, ingesta con COHERE_API_KEY y chroma_db); se cubre en T7/escenarios o con la ingesta del usuario.

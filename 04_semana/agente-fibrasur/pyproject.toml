@@ -6,10 +6,20 @@ requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.9,<2",  # v2 renombra FastMCP a MCPServer; el curso usa la v1
     "httpx>=0.27",
+    "langgraph>=0.4",
 ]
 
 [dependency-groups]
 dev = ["pytest>=8"]
+# Lo que importa el RAG de la Semana 3 (03_semana/rag-tiendasur). Solo si vas a usar el RAG real:
+#   uv sync --group rag
+rag = [
+    "chromadb>=1.0",
+    "cohere>=5.13",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.3",
+    "rank-bm25>=0.2.2",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
