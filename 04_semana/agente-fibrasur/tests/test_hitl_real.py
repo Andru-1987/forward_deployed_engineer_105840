@@ -5,16 +5,13 @@ Estos tests SÍ escriben en la base. Reglas:
 - al terminar los borran con un token de admin directo contra la API (`DELETE /tickets/{id}`).
 """
 import asyncio
-import base64
-import hashlib
-import hmac
-import json
-import time
 import uuid
 
 import httpx
 import pytest
 
+from agente.apoyo_demo import admin as _admin
+from agente.apoyo_demo import token_vencido as _token_vencido
 from agente.app import iniciar, nuevo_agente, reanudar
 from agente.estado import estado_inicial
 from agente.grafo import construir_grafo
@@ -25,12 +22,6 @@ from tests.conftest import API_URL, api_arriba
 pytestmark = pytest.mark.skipif(not api_arriba(), reason="API legacy no disponible en " + API_URL)
 
 MARCA = "[test-hitl]"
-SECRETO_DEMO = "secreto-de-demo-cambiar-en-serio"  # JWT_SECRET de docker-compose.yml (solo demo)
-
-
-def _admin() -> httpx.Client:
-    return httpx.Client(base_url=API_URL, headers={"Authorization": f"Bearer {obtener_token('admin', API_URL)}"},
-                        timeout=5)
 
 
 def _tickets_de_test() -> list[dict]:
@@ -132,19 +123,7 @@ def test_conflicto_de_version_mientras_esperaba_aprobacion_es_e105(asunto):
 
 
 # --- Token vencido: se renueva UNA vez, sin que el grafo vea ningún token --------------------
-def _b64(datos: bytes) -> str:
-    return base64.urlsafe_b64encode(datos).rstrip(b"=").decode()
-
-
-def _token_vencido(rol: str) -> str:
-    """Toma los claims de un token real y lo vuelve a firmar (HS256, solo stdlib) con `exp` en el pasado."""
-    claims = json.loads(base64.urlsafe_b64decode(obtener_token(rol, API_URL).split(".")[1] + "=="))
-    claims["iat"], claims["exp"] = int(time.time()) - 600, int(time.time()) - 300
-    cuerpo = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()) + "." + _b64(json.dumps(claims).encode())
-    firma = hmac.new(SECRETO_DEMO.encode(), cuerpo.encode(), hashlib.sha256).digest()
-    return cuerpo + "." + _b64(firma)
-
-
+# (el token vencido se forja con el secreto de DEMO: ver agente/apoyo_demo.py)
 def test_el_token_forjado_esta_vencido_de_verdad():
     r = httpx.get(f"{API_URL}/tickets", headers={"Authorization": f"Bearer {_token_vencido('soporte')}"})
     assert r.status_code == 401 and r.json()["codigo"] == "E-108"

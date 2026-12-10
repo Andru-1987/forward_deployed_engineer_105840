@@ -7,6 +7,8 @@ Acá vive lo que el LLM nunca ve: el login (token), la renovación del token y l
     r["pausado"], r["interrupcion"]          # True, {"tool": "crear_ticket", "args": {...}, "resumen": ...}
     r = await reanudar(agente, "conv-1", "aprobar")                  # o "rechazar"
     print(r["respuesta"])
+
+Por defecto decide el router por reglas. Con un LLM (T7): `await nuevo_agente("ana.soporte", llm=llm_groq())`.
 """
 import asyncio
 from dataclasses import dataclass, field
@@ -14,10 +16,12 @@ from dataclasses import dataclass, field
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
+from .decision import decidir_por_reglas
+from .decisor_llm import crear_decisor_llm
 from .estado import estado_inicial
-from .grafo import construir_grafo
+from .grafo import MAX_PASOS, construir_grafo
 from .login import obtener_token
-from .mcp_cliente import herramientas_para
+from .mcp_cliente import HerramientasMCP, herramientas_para
 from .usuarios import rol_de
 
 
@@ -39,14 +43,30 @@ def buscar_docs_por_defecto(consulta: str, usuario: str) -> list[dict]:
     return buscar_documentos(consulta, usuario)
 
 
-async def nuevo_agente(usuario: str, transporte: str = "stdio", url: str | None = None, buscar_docs=None) -> Agente:
-    rol = rol_de(usuario)  # usuario desconocido -> PermissionError: sin rol no hay agente
-    # Si el token vence (E-108), el cliente MCP vuelve a hacer login UNA vez con este callable.
-    mcp = await herramientas_para(usuario, transporte, url, renovar_token=lambda: obtener_token(rol))
+def decisor_llm_para(mcp: HerramientasMCP, llm):
+    """El decisor con LLM conoce SOLO las tools que publica el servidor MCP (con su readOnlyHint)."""
+    return crear_decisor_llm(llm, mcp.catalogo())
+
+
+def agente_con_mcp(usuario: str, mcp: HerramientasMCP, buscar_docs=None, decidir=None,
+                   max_pasos: int = MAX_PASOS) -> Agente:
+    """Arma el grafo con un cliente MCP ya conectado. `decidir`: por defecto, el router por reglas."""
     grafo = construir_grafo(buscar_docs or buscar_docs_por_defecto, llamar_mcp=mcp.llamar_tool,
+                            decidir=decidir or decidir_por_reglas, max_pasos=max_pasos,
                             checkpointer=MemorySaver(), tools_lectura=mcp.tools_lectura,
                             tools_escritura=mcp.tools_escritura)
     return Agente(usuario=usuario, grafo=grafo)
+
+
+async def nuevo_agente(usuario: str, transporte: str = "stdio", url: str | None = None, buscar_docs=None,
+                       decidir=None, llm=None, max_pasos: int = MAX_PASOS) -> Agente:
+    """`decidir` (estado -> Decision) o `llm` (mensajes -> texto). Sin ninguno: router por reglas."""
+    rol = rol_de(usuario)  # usuario desconocido -> PermissionError: sin rol no hay agente
+    # Si el token vence (E-108), el cliente MCP vuelve a hacer login UNA vez con este callable.
+    mcp = await herramientas_para(usuario, transporte, url, renovar_token=lambda: obtener_token(rol))
+    if decidir is None and llm is not None:
+        decidir = decisor_llm_para(mcp, llm)
+    return agente_con_mcp(usuario, mcp, buscar_docs, decidir, max_pasos)
 
 
 def _config(thread_id: str) -> dict:

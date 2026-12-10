@@ -85,6 +85,19 @@ class HerramientasMCP:
         self.tools_lectura = {n for n, h in hint.items() if h is True}
         self.tools_escritura = {n for n, h in hint.items() if h is False}
 
+    def catalogo(self) -> list[dict]:
+        """Lo que el LLM necesita saber de cada tool (ver decisor_llm.py): nombre, descripción, si es solo
+        lectura y sus parámetros. Las tools sin annotation clara NO aparecen: el LLM ni se entera de ellas."""
+        catalogo = []
+        for nombre in sorted(self.tools_lectura | self.tools_escritura):
+            t = self._tools[nombre]
+            esquema = t.args_schema or {}  # con MCP es el inputSchema (dict); en tools de LangChain, un modelo Pydantic
+            if not isinstance(esquema, dict):
+                esquema = esquema.model_json_schema()
+            catalogo.append({"name": nombre, "description": t.description, "solo_lectura": nombre in self.tools_lectura,
+                             "parametros": list(esquema.get("properties", {}))})
+        return catalogo
+
     async def llamar_tool(self, nombre: str, args: dict) -> dict:
         try:
             return await self._llamar(nombre, args)
