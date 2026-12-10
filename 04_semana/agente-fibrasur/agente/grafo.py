@@ -46,6 +46,14 @@ BuscarDocs = Callable[[str, str], list[dict]]
 LlamarMcp = Callable[[str, dict], Awaitable[dict]]  # (nombre de la tool, args) -> datos; lanza ErrorHerramienta
 
 
+RESULTADO_INCIERTO = ("E-MCP", "E-NET")  # no sabemos si la API llegó a escribir antes del fallo
+
+
+def _mensaje_incierto(tool: str) -> str:
+    return (f"No pude confirmar si {tool} se ejecutó. Verificá en el sistema (por ejemplo listando los "
+            f"tickets) antes de repetir la operación, para no duplicarla.")
+
+
 def _final(texto: str, nodo: str) -> dict:
     """Todo nodo terminal deja la respuesta en el estado y como mensaje del agente."""
     return {"respuesta": texto, "mensajes": [{"rol": "agente", "contenido": texto}], "historial": [nodo]}
@@ -177,7 +185,11 @@ def construir_grafo(buscar_docs: BuscarDocs, llamar_mcp: LlamarMcp | None = None
         try:
             datos = await llamar_mcp(tool, pendiente.get("args", {}))  # exactamente lo que se aprobó
         except ErrorHerramienta as e:  # sin reintentos a ciegas (el E-108 ya lo resolvió el cliente MCP)
+            if e.codigo in RESULTADO_INCIERTO:  # caída o respuesta ilegible: quizá la escritura SÍ ocurrió
+                return derivar(_mensaje_incierto(tool))
             return derivar(f"NO se completó {tool}. " + _explicar_error(tool, e))
+        except Exception:  # cualquier fallo inesperado: la aprobación se consume igual (no queda reutilizable)
+            return derivar(_mensaje_incierto(tool))
         item = {"fuente": "mcp", "tool": tool, "datos": _acotar(datos), "escritura": True}
         return {"evidencia": (estado.get("evidencia", []) + [item])[-MAX_EVIDENCIA:],
                 "pendiente_aprobacion": None,  # la aprobación se consume: no sirve para una segunda escritura

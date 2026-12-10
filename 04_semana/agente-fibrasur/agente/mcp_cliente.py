@@ -109,7 +109,10 @@ class HerramientasMCP:
         except Exception as e:  # el servidor MCP no arrancó / no responde: el grafo no debe explotar
             raise ErrorHerramienta("E-MCP", f"No pude hablar con el servidor MCP ({type(e).__name__}).") from e
         texto = "".join(b["text"] for b in bloques if b.get("type") == "text")
-        return json.loads(texto)
+        try:
+            return json.loads(texto)
+        except ValueError as e:  # la tool respondió, pero no con JSON: error controlado, no excepción suelta
+            raise ErrorHerramienta("E-MCP", "La respuesta del servidor MCP no es JSON legible.") from e
 
 
 async def cargar_herramientas(cliente: MultiServerMCPClient, reconectar: Reconectar | None = None) -> HerramientasMCP:

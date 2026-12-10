@@ -8,7 +8,8 @@ Acá vive lo que el LLM nunca ve: el login (token), la renovación del token y l
     r = await reanudar(agente, "conv-1", "aprobar")                  # o "rechazar"
     print(r["respuesta"])
 """
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -24,6 +25,11 @@ from .usuarios import rol_de
 class Agente:
     usuario: str  # quién conversa: define el rol, el token y el filtro del RAG
     grafo: object  # grafo compilado CON checkpointer (sin memoria no se puede pausar y reanudar)
+    # Un cerrojo por conversación: dos "aprobar" simultáneos (doble clic) no pueden escribir dos veces.
+    _cerrojos: dict = field(default_factory=dict, repr=False)
+
+    def cerrojo(self, thread_id: str) -> asyncio.Lock:
+        return self._cerrojos.setdefault(thread_id, asyncio.Lock())
 
 
 def buscar_docs_por_defecto(consulta: str, usuario: str) -> list[dict]:
@@ -62,15 +68,17 @@ async def _resultado(agente: Agente, thread_id: str) -> dict:
 
 
 async def iniciar(agente: Agente, thread_id: str, consulta: str) -> dict:
-    await agente.grafo.ainvoke(estado_inicial(consulta, agente.usuario), _config(thread_id))
-    return await _resultado(agente, thread_id)
+    async with agente.cerrojo(thread_id):
+        await agente.grafo.ainvoke(estado_inicial(consulta, agente.usuario), _config(thread_id))
+        return await _resultado(agente, thread_id)
 
 
 async def reanudar(agente: Agente, thread_id: str, decision) -> dict:
     """`decision` es lo que contestó el humano: SOLO "aprobar" ejecuta; cualquier otra cosa, no."""
-    antes = await _resultado(agente, thread_id)
-    if not antes["pausado"]:  # thread equivocado o ya resuelto: no hay nada que aprobar
-        return dict(antes, respuesta=f"No hay ninguna operación esperando aprobación en la conversación "
-                                     f"'{thread_id}'. No se ejecutó nada.")
-    await agente.grafo.ainvoke(Command(resume=decision), _config(thread_id))
-    return await _resultado(agente, thread_id)
+    async with agente.cerrojo(thread_id):  # chequear "¿pausado?" y reanudar es UNA sola operación
+        antes = await _resultado(agente, thread_id)
+        if not antes["pausado"]:  # thread equivocado o ya resuelto: no hay nada que aprobar
+            return dict(antes, respuesta=f"No hay ninguna operación esperando aprobación en la conversación "
+                                         f"'{thread_id}'. No se ejecutó nada.")
+        await agente.grafo.ainvoke(Command(resume=decision), _config(thread_id))
+        return await _resultado(agente, thread_id)

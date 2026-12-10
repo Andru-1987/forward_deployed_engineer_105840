@@ -375,3 +375,77 @@ def test_tools_de_escritura_salen_de_readOnlyHint_false():
                            ToolFalsa("misteriosa", [], solo_lectura=None)])
     assert mcp.tools_lectura == {"consultar_ticket"}
     assert mcp.tools_escritura == {"crear_ticket"}  # sin annotation clara no es de ninguna lista
+
+
+# --- Hallazgos del verificador independiente (T6b) ----------------------------------------
+class McpLento(McpFalso):
+    """La escritura tarda: da tiempo a que una segunda aprobación llegue en paralelo."""
+
+    async def __call__(self, nombre, args):
+        if nombre in ESCRITURAS:
+            await asyncio.sleep(0.05)
+        return await super().__call__(nombre, args)
+
+
+def test_doble_aprobacion_concurrente_escribe_una_sola_vez():
+    async def flujo():
+        mcp = McpLento()
+        agente = _agente(mcp)
+        await iniciar(agente, "t1", CREAR)
+        # Doble clic: dos "aprobar" al mismo tiempo sobre la MISMA propuesta.
+        r1, r2 = await asyncio.gather(reanudar(agente, "t1", "aprobar"), reanudar(agente, "t1", "aprobar"))
+        return mcp, r1, r2
+
+    mcp, r1, r2 = asyncio.run(flujo())
+    assert len(mcp.escrituras) == 1
+    respuestas = sorted([r1["respuesta"], r2["respuesta"]])
+    assert any("No hay ninguna operación esperando aprobación" in r for r in respuestas)
+
+
+class McpQueFallaDespuesDeEscribir(McpFalso):
+    """La escritura SE EJECUTA y recién después algo inesperado revienta (p. ej. una respuesta ilegible)."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    async def __call__(self, nombre, args):
+        await super().__call__(nombre, args)  # registra la escritura
+        if nombre in ESCRITURAS:
+            raise self.error
+        return self.respuestas.get(nombre, {})
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("boom después de escribir"),
+    ErrorHerramienta("E-MCP", "respuesta ilegible del servidor MCP"),
+])
+def test_fallo_despues_de_escribir_no_deja_una_aprobacion_reutilizable(error):
+    async def flujo():
+        mcp = McpQueFallaDespuesDeEscribir(error)
+        agente = _agente(mcp)
+        await iniciar(agente, "t1", CREAR)
+        r = await reanudar(agente, "t1", "aprobar")  # no debe lanzar excepción
+        # Intento de reanudar el grafo "a mano": no debe volver a escribir.
+        await agente.grafo.ainvoke(None, _config("t1"))
+        foto = await agente.grafo.aget_state(_config("t1"))
+        return mcp, r, foto
+
+    mcp, r, foto = asyncio.run(flujo())
+    assert len(mcp.escrituras) == 1
+    assert not r["pausado"] and "No pude confirmar" in r["respuesta"] and "verific" in r["respuesta"].lower()
+    assert not foto.values.get("pendiente_aprobacion") and foto.next == ()
+
+
+def test_respuesta_ilegible_del_servidor_mcp_es_un_error_controlado():
+    from types import SimpleNamespace
+
+    class ToolRaro:
+        async def ainvoke(self, args):
+            return [{"type": "text", "text": "esto no es JSON"}]
+
+    h = HerramientasMCP.__new__(HerramientasMCP)
+    h._tools = {"consultar_ticket": ToolRaro()}
+    with pytest.raises(ErrorHerramienta) as exc:
+        asyncio.run(h._llamar("consultar_ticket", {"ticket_id": 1}))
+    assert exc.value.codigo == "E-MCP"
