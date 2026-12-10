@@ -3,10 +3,8 @@
 La regla que se prueba una y otra vez: NINGUNA tool de escritura se llama sin un "aprobar" humano.
 """
 import asyncio
-import json
 
 import pytest
-from langchain_core.tools import ToolException
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
@@ -14,7 +12,8 @@ from agente.app import Agente, iniciar, reanudar
 from agente.decision import Decision, decidir_por_reglas
 from agente.estado import estado_inicial
 from agente.grafo import construir_grafo, mermaid
-from agente.mcp_cliente import ErrorHerramienta, HerramientasMCP
+from agente.mcp_cliente import ErrorHerramienta, HerramientasMCP, crear_cliente_mcp
+from tests.falsos_mcp import ConexionFalsa, error_mcp, ok, tool_mcp
 
 TICKET_5 = {"id": 5, "cod_cliente": 2, "asunto": "Sin señal", "prioridad": "alta", "estado": "abierto",
             "version": 3, "fecha_alta": "2026-12-11"}
@@ -312,44 +311,35 @@ def test_mermaid_incluye_la_pausa_humana():
 
 
 # --- Token vencido (E-108): renovar UNA vez y reintentar UNA vez -------------------------
-class ToolFalsa:
-    """Imita una BaseTool del adaptador: name, metadata (annotations MCP) y ainvoke."""
-
-    def __init__(self, name, respuestas, solo_lectura=True):
-        self.name, self.metadata = name, {"readOnlyHint": solo_lectura}
-        self.respuestas = list(respuestas)
-
-    async def ainvoke(self, args):
-        r = self.respuestas.pop(0)
-        if isinstance(r, Exception):
-            raise r
-        return [{"type": "text", "text": json.dumps(r)}]
-
-
-VENCIDO = ToolException("Error executing tool listar_tickets: [E-108] Token vencido: hay que renovar el token.")
+# El cliente MCP se prueba con una conexión falsa (tests/falsos_mcp.py) que devuelve resultados MCP reales.
+VENCIDO = error_mcp("Error executing tool listar_tickets: [E-108] Token vencido: hay que renovar el token.")
 
 
 class Reconectar:
-    """Cuenta cuántas veces se renovó el token; devuelve tools nuevas (como si fueran con el token nuevo)."""
+    """Cuenta cuántas veces se renovó el token; devuelve una conexión nueva (como si fuera con el token nuevo)."""
 
     def __init__(self, respuestas):
         self.respuestas, self.veces = respuestas, 0
 
     async def __call__(self):
         self.veces += 1
-        return [ToolFalsa("listar_tickets", self.respuestas)]
+        return ConexionFalsa(self.respuestas)
+
+
+def _herramientas(conexion, reconectar=None) -> HerramientasMCP:
+    return HerramientasMCP(asyncio.run(conexion.listar_tools()), conexion, reconectar)
 
 
 def test_e108_renueva_una_vez_y_reintenta():
-    reconectar = Reconectar([{"total": 0, "tickets": []}])
-    mcp = HerramientasMCP([ToolFalsa("listar_tickets", [VENCIDO])], reconectar=reconectar)
+    reconectar = Reconectar([ok({"total": 0, "tickets": []})])
+    mcp = _herramientas(ConexionFalsa([VENCIDO]), reconectar)
     assert asyncio.run(mcp.llamar_tool("listar_tickets", {})) == {"total": 0, "tickets": []}
     assert reconectar.veces == 1
 
 
 def test_e108_dos_veces_es_error_y_no_renueva_de_nuevo():
     reconectar = Reconectar([VENCIDO])
-    mcp = HerramientasMCP([ToolFalsa("listar_tickets", [VENCIDO])], reconectar=reconectar)
+    mcp = _herramientas(ConexionFalsa([VENCIDO]), reconectar)
     with pytest.raises(ErrorHerramienta) as e:
         asyncio.run(mcp.llamar_tool("listar_tickets", {}))
     assert e.value.codigo == "E-108" and reconectar.veces == 1
@@ -357,24 +347,70 @@ def test_e108_dos_veces_es_error_y_no_renueva_de_nuevo():
 
 def test_otros_errores_no_renuevan_el_token():
     reconectar = Reconectar([])
-    prohibido = ToolException("[E-103] Permiso denegado para este rol: no reintentar.")
-    mcp = HerramientasMCP([ToolFalsa("listar_tickets", [prohibido])], reconectar=reconectar)
+    prohibido = error_mcp("Error executing tool listar_tickets: [E-103] Permiso denegado para este rol: no reintentar.")
+    mcp = _herramientas(ConexionFalsa([prohibido]), reconectar)
     with pytest.raises(ErrorHerramienta) as e:
         asyncio.run(mcp.llamar_tool("listar_tickets", {}))
     assert e.value.codigo == "E-103" and reconectar.veces == 0
+    assert e.value.mensaje == "Permiso denegado para este rol: no reintentar."  # sin el prefijo del SDK
 
 
 def test_e108_sin_forma_de_renovar_es_error():
-    mcp = HerramientasMCP([ToolFalsa("listar_tickets", [VENCIDO])])
+    mcp = _herramientas(ConexionFalsa([VENCIDO]))
     with pytest.raises(ErrorHerramienta, match=r"\[E-108\]"):
         asyncio.run(mcp.llamar_tool("listar_tickets", {}))
 
 
+def test_e108_y_la_renovacion_falla_es_error_e108():
+    async def renovar_roto():
+        raise RuntimeError("login caído")
+
+    mcp = _herramientas(ConexionFalsa([VENCIDO]), renovar_roto)
+    with pytest.raises(ErrorHerramienta) as e:
+        asyncio.run(mcp.llamar_tool("listar_tickets", {}))
+    assert e.value.codigo == "E-108" and "no pude renovarlo (RuntimeError)" in e.value.mensaje
+
+
 def test_tools_de_escritura_salen_de_readOnlyHint_false():
-    mcp = HerramientasMCP([ToolFalsa("consultar_ticket", []), ToolFalsa("crear_ticket", [], solo_lectura=False),
-                           ToolFalsa("misteriosa", [], solo_lectura=None)])
+    conexion = ConexionFalsa(tools=[tool_mcp("consultar_ticket"), tool_mcp("crear_ticket", solo_lectura=False),
+                                    tool_mcp("misteriosa", solo_lectura=None)])
+    mcp = _herramientas(conexion)
     assert mcp.tools_lectura == {"consultar_ticket"}
     assert mcp.tools_escritura == {"crear_ticket"}  # sin annotation clara no es de ninguna lista
+
+
+def test_tool_sin_annotations_no_entra_en_ninguna_lista():
+    sin_nada = tool_mcp("rara").model_copy(update={"annotations": None})  # el servidor no mandó annotations
+    mcp = _herramientas(ConexionFalsa(tools=[sin_nada]))
+    assert mcp.tools_lectura == set() and mcp.tools_escritura == set()
+
+
+def test_la_llamada_manda_nombre_y_args_tal_cual_y_devuelve_el_json():
+    conexion = ConexionFalsa([ok({"id": 1, "estado": "abierto"})])
+    mcp = _herramientas(conexion)
+    assert asyncio.run(mcp.llamar_tool("listar_tickets", {"cod_cliente": 2})) == {"id": 1, "estado": "abierto"}
+    assert conexion.llamadas == [("listar_tickets", {"cod_cliente": 2})]
+
+
+def test_tool_que_no_existe_no_llama_al_servidor():
+    conexion = ConexionFalsa([])
+    mcp = _herramientas(conexion)
+    with pytest.raises(ErrorHerramienta) as e:
+        asyncio.run(mcp.llamar_tool("borrar_ticket", {}))
+    assert e.value.codigo == "E-MCP" and "no existe" in e.value.mensaje and conexion.llamadas == []
+
+
+def test_servidor_mcp_caido_es_error_controlado():
+    mcp = _herramientas(ConexionFalsa([ConnectionRefusedError("no hay nadie")]))
+    with pytest.raises(ErrorHerramienta) as e:
+        asyncio.run(mcp.llamar_tool("listar_tickets", {}))
+    assert e.value.codigo == "E-MCP"
+    assert e.value.mensaje == "No pude hablar con el servidor MCP (ConnectionRefusedError)."
+
+
+def test_transporte_desconocido_falla_al_configurar():
+    with pytest.raises(ValueError, match="Transporte desconocido"):
+        crear_cliente_mcp("sse", "token")
 
 
 # --- Hallazgos del verificador independiente (T6b) ----------------------------------------
@@ -438,14 +474,11 @@ def test_fallo_despues_de_escribir_no_deja_una_aprobacion_reutilizable(error):
 
 
 def test_respuesta_ilegible_del_servidor_mcp_es_un_error_controlado():
-    from types import SimpleNamespace
+    from mcp import types
 
-    class ToolRaro:
-        async def ainvoke(self, args):
-            return [{"type": "text", "text": "esto no es JSON"}]
-
-    h = HerramientasMCP.__new__(HerramientasMCP)
-    h._tools = {"consultar_ticket": ToolRaro()}
+    ilegible = types.CallToolResult(content=[types.TextContent(type="text", text="esto no es JSON")])
+    mcp = _herramientas(ConexionFalsa([ilegible], tools=[tool_mcp("consultar_ticket")]))
     with pytest.raises(ErrorHerramienta) as exc:
-        asyncio.run(h._llamar("consultar_ticket", {"ticket_id": 1}))
+        asyncio.run(mcp.llamar_tool("consultar_ticket", {"ticket_id": 1}))
     assert exc.value.codigo == "E-MCP"
+    assert exc.value.mensaje == "La respuesta del servidor MCP no es JSON legible."

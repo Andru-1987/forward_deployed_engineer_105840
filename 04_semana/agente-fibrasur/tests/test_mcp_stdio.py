@@ -48,10 +48,13 @@ def test_tools_list_expone_cinco_tools_y_marca_las_de_lectura():
     assert set(por_nombre) == {"consultar_cliente", "listar_tickets", "consultar_ticket", "crear_ticket", "actualizar_ticket"}
     assert "delete" not in " ".join(por_nombre)
     for lectura in ("consultar_cliente", "listar_tickets", "consultar_ticket"):
-        assert por_nombre[lectura].annotations.readOnlyHint is True
+        assert por_nombre[lectura].annotations.read_only_hint is True
     for escritura in ("crear_ticket", "actualizar_ticket"):
-        assert por_nombre[escritura].annotations.readOnlyHint is False
-    assert por_nombre["consultar_ticket"].inputSchema["properties"]["ticket_id"]["type"] == "integer"
+        assert por_nombre[escritura].annotations.read_only_hint is False
+    assert por_nombre["crear_ticket"].annotations.destructive_hint is False
+    assert por_nombre["actualizar_ticket"].annotations.destructive_hint is True
+    # mcp 2.x: los atributos de Python van en snake_case (input_schema); en el JSON del protocolo siguen en camelCase.
+    assert por_nombre["consultar_ticket"].input_schema["properties"]["ticket_id"]["type"] == "integer"
 
 
 def test_tools_call_lectura_devuelve_datos_normalizados():
@@ -59,7 +62,7 @@ def test_tools_call_lectura_devuelve_datos_normalizados():
         return await s.call_tool("consultar_ticket", {"ticket_id": 1})
 
     r = correr("soporte", usar)
-    assert not r.isError
+    assert not r.is_error
     datos = json.loads(r.content[0].text)
     assert datos["estado"] == "abierto" and datos["cod_cliente"] == 2
 
@@ -77,4 +80,4 @@ def test_rrhh_recibe_error_de_permiso_traducido():
         return await s.call_tool("listar_tickets", {})
 
     r = correr("rrhh", usar)
-    assert r.isError and "[E-103]" in r.content[0].text
+    assert r.is_error and "[E-103]" in r.content[0].text

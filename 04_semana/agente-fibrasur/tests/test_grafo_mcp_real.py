@@ -1,4 +1,4 @@
-"""Integración (T5): grafo + langchain-mcp-adapters + servidor MCP real + API Go real.
+"""Integración (T5): grafo + cliente MCP del SDK `mcp` 2.x + servidor MCP real + API Go real.
 
 El mismo grafo lee por stdio y por streamable HTTP: solo cambia la configuración.
 Solo se usan tools de LECTURA: estos tests no escriben nada.

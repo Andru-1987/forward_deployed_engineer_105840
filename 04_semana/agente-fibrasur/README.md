@@ -25,9 +25,9 @@ flowchart LR
         D -->|cambio| P[pedir_aprobacion<br/>interrupt] -->|"aprobar"| W[mcp_escribir]
     end
     R --> S3[(RAG Semana 3<br/>ACL por usuario)]
-    L --> C[Cliente MCP<br/>langchain-mcp-adapters]
+    L --> C[Cliente MCP<br/>SDK mcp 2.x]
     W --> C
-    C -->|stdio o streamable HTTP| M["Servidor MCP (FastMCP)<br/>wrapper / normalizador"]
+    C -->|stdio o streamable HTTP| M["Servidor MCP (MCPServer)<br/>wrapper / normalizador"]
     M -->|Bearer token| A["API legacy Go<br/>OAuth2 scopes = fuente de verdad"]
     A --> DB[(PostgreSQL)]
 ```
@@ -90,7 +90,7 @@ graph TD;
 | Docker / Compose | 29.10.1 / v5.8.1 |
 | uv | 0.13.9 (Python 3.14.2; el proyecto pide `>=3.11`) |
 | Go (solo para correr los tests de la API) | `go.mod` pide 1.25; la imagen usa `golang:1.25-alpine`; los tests se corrieron con 1.26.1 |
-| Paquetes clave | `mcp` 1.30.0, `langgraph` 1.3.2, `langchain-mcp-adapters` 0.3.2 |
+| Paquetes clave | `mcp` 2.3.0 (el proyecto pide `mcp>=2,<3`), `langgraph` 1.3.2 |
 | `jq` | para leer el token en los `curl` del paso 1 |
 
 ```bash
@@ -128,10 +128,10 @@ Salida real (recortada):
 --- PASS: TestReglasDescribePermisosYReglas (0.25s)
 ok  	github.com/fibrasur/api-legacy	5.460s
 
-145 passed, 1 skipped, 6 warnings in 120.85s (0:02:00)
+151 passed, 2 skipped in 52.93s
 ```
 
-El test salteado es `tests/test_tools_rag.py` ("RAG de la Semana 3 sin ingestar o grupo 'rag' sin instalar").
+Los dos tests salteados son de `tests/test_tools_rag.py`: "Grupo 'rag' no instalado (uv sync --group rag)" y "RAG de la Semana 3 sin ingestar o grupo 'rag' sin instalar".
 
 ---
 
@@ -264,7 +264,7 @@ Salida real: la de soporte es idéntica a la del paso 2 (mismo `initialize`, mis
 
 **Verificación:** ¿dónde está la diferencia entre transportes en el código? → Solo en cómo se abre el canal y por dónde viaja el token (`abrir_sesion` en `agente/cliente_mcp_crudo.py`; `token_actual` en `mcp_server/server.py`). Las tools son las mismas.
 
-**Ojo con el ruido:** al cerrar cada sesión cliente, la Terminal A muestra `Error in standalone SSE writer ... anyio.ClosedResourceError`. Es un log del SDK al cortarse el stream; las llamadas ya terminaron bien.
+**Detalle del SDK `mcp` 2.x:** el cliente HTTP ya no recibe `headers=`: el header `Authorization` se configura en un `httpx2.AsyncClient` (el cliente HTTP que trae el paquete `mcp`) que se le pasa a `streamable_http_client(url, http_client=...)`. Del lado servidor, las tools leen el header con `ctx.headers`; el resource `reglas://api` no puede recibir `ctx` (es estático), así que un middleware (`recordar_cabeceras`) deja las cabeceras de cada petición a mano. Con `mcp` 2.3.0 la Terminal A queda en silencio mientras atiende a los clientes.
 
 ### Paso 4 — Grafo mínimo, límite de pasos y Mermaid
 
@@ -338,11 +338,15 @@ RAG real -> No existe la colección del RAG en .../03_semana/rag-tiendasur/chrom
 
 **Verificación:** sin `chroma_db`, ¿el grafo explota? → No. `rag` captura el `RuntimeError` y deriva con el motivo.
 
-### Paso 6 — Tools MCP dentro del grafo (langchain-mcp-adapters)
+### Paso 6 — Cliente MCP del SDK dentro del grafo
 
 **Objetivo:** que el grafo lea datos vivos por MCP, con stdio o HTTP por configuración.
 
-**Concepto:** `herramientas_para(usuario, "stdio" | "http")` hace usuario → rol → token → cliente MCP. Las listas de lectura y escritura **salen del servidor**: la annotation MCP `readOnlyHint` de cada tool (el adapter la copia a `tool.metadata`). Una tool sin annotation clara no entra en ninguna lista. `mcp_leer` solo ejecuta tools de lectura, aunque el decisor pida otra cosa.
+**Concepto:** `herramientas_para(usuario, "stdio" | "http")` hace usuario → rol → token → cliente MCP. El cliente (`agente/mcp_cliente.py`) usa directamente el SDK oficial: `mcp.Client` sobre `StdioServerParameters` (stdio) o sobre `streamable_http_client` (HTTP); `ConexionMCP` guarda el transporte y el token, y abre una sesión nueva por llamada. Las listas de lectura y escritura **salen del servidor**: la annotation MCP `readOnlyHint` que cada tool publica en `tools/list` (en Python, `tool.annotations.read_only_hint`). Una tool sin annotation clara no entra en ninguna lista. `mcp_leer` solo ejecuta tools de lectura, aunque el decisor pida otra cosa. Un error de la API llega como resultado con `isError=true` y el cliente lo convierte en `ErrorHerramienta(codigo, mensaje)`.
+
+**¿Y `langchain-mcp-adapters`?** Una versión anterior de esta guía lo usaba para convertir las tools MCP en tools de LangChain. Se sacó porque, al momento de escribir esto, **ninguna versión publicada soporta `mcp` 2.x** (la 0.3.2 exige `mcp<2`). Como el grafo no necesita tools de LangChain (el decisor arma su propio catálogo y el grafo solo llama `llamar_tool(nombre, args)`), el cliente del SDK alcanza y deja ver el protocolo sin capas extra. Es una opción para revisar cuando los adapters soporten `mcp` 2.x.
+
+**Dato curioso:** `Client` negocia solo la versión de protocolo más nueva que soportan ambos lados (con `mcp` 2.3.0, `2026-07-28`); el cliente crudo del paso 2 hace el `initialize` clásico y queda en `2025-11-25`. El mismo servidor atiende a los dos.
 
 ```bash
 uv run python - <<'EOF'
@@ -534,7 +538,7 @@ Fragmento real del 7b (el número de ticket cambia en cada corrida):
 | Dónde viaja el token | Variable de entorno `API_TOKEN` | Header `Authorization: Bearer` de cada petición |
 | Modelo de identidad | Un proceso = una identidad | Un servidor = muchas identidades |
 | Cuándo usarlo | Herramientas locales, una persona, escritorio/IDE | Servicio compartido, varios usuarios, despliegue en red |
-| Costo en este proyecto | El adapter abre una sesión por llamada: **un proceso por llamada** (lento, aceptable en clase) | Una petición HTTP por llamada |
+| Costo en este proyecto | El cliente MCP abre una sesión por llamada: **un proceso por llamada** (lento, aceptable en clase) | Una sesión HTTP por llamada |
 
 ---
 
@@ -579,11 +583,12 @@ Moraleja FDE: el camino feliz pasa los tests; lo que rompe en producción es la 
 |---|---|---|
 | Un contenedor no levanta o el servidor MCP no arranca (5433/8080/8000) | Otro servicio usa el puerto | `docker compose ps`, `ss -ltn`; liberá el puerto o cambiá el mapeo |
 | Tests de integración `skipped` | API abajo | `docker compose up -d --build` |
-| Falla el import de `FastMCP` | Se instaló `mcp` 2.x (renombra `FastMCP` → `MCPServer`) | El proyecto fija `mcp>=1.9,<2` (se probó con 1.30.0) |
-| `DeprecationWarning: Use streamable_http_client instead` | El SDK renombró `streamablehttp_client` | Se mantiene el nombre viejo por compatibilidad con los adapters; es solo un warning |
-| `Error in standalone SSE writer ... ClosedResourceError` en el servidor HTTP | Ruido del SDK al cerrar una sesión | Ignorable si el cliente recibió sus respuestas |
+| `No module named 'mcp.server.fastmcp'` | Código (o un ejemplo de internet) escrito para `mcp` 1.x | En `mcp` 2.x es `from mcp.server.mcpserver import MCPServer`. El proyecto pide `mcp>=2,<3` (se probó con 2.3.0) |
+| `AttributeError: ... no attribute 'isError'` (o `inputSchema`, `readOnlyHint`) | En `mcp` 2.x los atributos de Python están en snake_case | Usá `is_error`, `input_schema`, `annotations.read_only_hint`; en el JSON del protocolo siguen en camelCase |
+| `streamablehttp_client` no existe o no acepta `headers=` | API del cliente HTTP de `mcp` 1.x | `streamable_http_client(url, http_client=httpx2.AsyncClient(headers=...))` (ver `agente/cliente_mcp_crudo.py`) |
+| `uv` no resuelve al agregar `langchain-mcp-adapters` | Sus versiones publicadas exigen `mcp<2` | No hace falta: el grafo usa el cliente del SDK (paso 6) |
 | Algo impreso rompe el servidor stdio | `print()` ensucia stdout, que es el canal del protocolo | Logueá a stderr |
-| Resource `reglas://api` aparece como template | En mcp 1.30 un resource con parámetro `ctx` se registra como template | Usar `mcp.get_context()` adentro (como en `server.py`) |
+| `Context injection for static resources is not supported` | En `mcp` 2.x un resource sin variables en la URI no puede recibir `ctx` | Leer las cabeceras desde el middleware `recordar_cabeceras` (como en `server.py`) |
 | "No hay ninguna operación esperando aprobación" | Reanudaste con otro `thread_id` o el proceso se reinició | `MemorySaver` vive en memoria: mismo proceso, mismo `thread_id` |
 | Siempre deriva en preguntas documentales | Falta `chroma_db` o el grupo `rag` | Usá `--rag demo` o hacé la ingesta de la Semana 3 |
 | `Usuario desconocido` | El usuario no está en `[usuarios]` de `03_semana/rag-tiendasur/config.toml` | Sin rol no hay token: es a propósito |
@@ -602,7 +607,7 @@ Límites de diseño, a propósito:
 
 - `MemorySaver` es en memoria: si se reinicia el proceso, se pierden las pausas. En producción, un checkpointer persistente (SQLite o Postgres).
 - El cerrojo de doble aprobación protege dentro de **un** proceso; con varias réplicas hace falta un lock compartido.
-- El adapter abre una sesión MCP por llamada: en stdio eso es un proceso por llamada.
+- El cliente MCP abre una sesión por llamada: en stdio eso es un proceso por llamada.
 - No hay tool `delete`: el agente no puede borrar aunque el rol admin tenga el scope. Lo que no existe no se puede pedir.
 - Residual aceptado: quien tenga acceso directo al grafo puede forzar `aprobada=True` con `update_state`; la app no lo expone.
 
@@ -629,16 +634,16 @@ Límites de diseño, a propósito:
 | `docker-compose.yml` | Postgres (5433) + API (8080). Secretos de demo |
 | `api-legacy-go/` | API Go: `handlers.go` (CRUD), `auth.go` (OAuth2/JWT), `reglas.go` (`/reglas`), `migrations/001_init.sql` (esquema + seed), `api_test.go` |
 | `mcp_server/api.py` | Cliente HTTP de la API + normalización de rarezas + traducción de errores |
-| `mcp_server/server.py` | Servidor FastMCP: 5 tools + resource `reglas://api`, `--transport stdio\|http` |
+| `mcp_server/server.py` | Servidor `MCPServer` (SDK `mcp` 2.x): 5 tools + resource `reglas://api`, `--transport stdio\|http` |
 | `agente/cliente_mcp_crudo.py` | Cliente MCP a mano (paso 2 y 3) |
-| `agente/mcp_cliente.py` | Cliente MCP del agente (adapters), renovación de token |
+| `agente/mcp_cliente.py` | Cliente MCP del agente (SDK `mcp`: `Client`, stdio o HTTP), renovación de token |
 | `agente/grafo.py` | El grafo: nodos, aristas, límite, aprobación |
 | `agente/decision.py` / `decisor_llm.py` / `llm.py` | Contrato `Decision`, router por reglas, decisor LLM validado, cliente Groq |
 | `agente/app.py` | Capa de aplicación: login, `MemorySaver`, `iniciar` / `reanudar`, cerrojo por `thread_id` |
 | `agente/tools_rag.py` / `usuarios.py` / `login.py` | RAG de la Semana 3 por import, usuario → rol, login OAuth2 |
 | `agente/apoyo_demo.py` | Solo demo/tests: admin, token vencido, servidor HTTP efímero |
 | `escenarios.py` | Los 7 escenarios con traza (+ RAG DEMO) |
-| `tests/` | 146 tests Python: 145 pasan, 1 se saltea sin RAG real (unitarios con fakes + integración con la API real) |
+| `tests/` | 153 tests Python: 151 pasan, 2 se saltean sin el grupo `rag` / RAG real (unitarios con fakes + integración con la API real) |
 
 ## 11. Glosario
 
