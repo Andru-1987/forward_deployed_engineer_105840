@@ -540,10 +540,15 @@ Fragmento real del 7b (el número de ticket cambia en cada corrida):
 **Objetivo:** ver, paso a paso, qué decide el agente, qué lee del RAG y qué tools del MCP usa; y aprobar o rechazar las escrituras con un botón.
 
 ```bash
-task up    # Postgres + API Go (equivale a docker compose up -d --build)
-task ui    # uv run --group ui streamlit run ui/app.py  -> http://localhost:8501
-task down  # apagar
+task up             # Postgres + API Go (equivale a docker compose up -d --build)
+task rag            # RAG real de la Semana 3: uv sync --all-groups + ingesta con Cohere (si ya está listo, no re-ingesta)
+task ui             # uv run --group ui --group rag streamlit run ui/app.py  -> http://localhost:8501
+task todo           # up + rag + ui en un paso (si el RAG falla, la UI arranca igual con el RAG demo)
+task rag:verificar  # ¿está listo el RAG real? (uv run --group rag python -m agente.tools_rag --verificar)
+task down           # apagar
 ```
+
+**¿El RAG real está listo?** La UI lo verifica al arrancar, en la barra lateral (sección *RAG (Semana 3)*): dependencias del grupo `rag`, colección Chroma con fragmentos y `COHERE_API_KEY` presente. Si algo falta, avisa que corras `task rag` y arranca con el RAG `demo`. El chequeo no llama a Cohere (no gasta) ni muestra el valor de la clave. `task rag` usa el **mismo** chequeo para no volver a ingestar si la colección ya tiene fragmentos; la ingesta corre en el proyecto de la Semana 3 y lee su `COHERE_API_KEY` de `03_semana/rag-tiendasur/.env` (o del entorno).
 
 Los atajos usan [Task](https://taskfile.dev) (`Taskfile.yml`). Sin Task instalado, corré los comandos de los comentarios.
 

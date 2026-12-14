@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 from agente.app import agente_con_mcp  # noqa: E402
 from agente.mcp_cliente import HerramientasMCP  # noqa: E402
 from tests.falsos_mcp import ConexionFalsa, ok, tool_mcp  # noqa: E402
+from agente.tools_rag import Chequeo  # noqa: E402
 from ui import fabrica, servicios  # noqa: E402
 from ui.traza import Registro, con_traza_mcp, con_traza_rag  # noqa: E402
 
@@ -53,7 +54,13 @@ def conexion(monkeypatch):
 
     monkeypatch.setattr(fabrica, "crear_sesion", crear_sesion_falsa)
     monkeypatch.setattr(servicios, "estado_servicios", lambda cfg, transporte: [("API legacy", True, cfg.api_url)])
+    monkeypatch.setattr(servicios, "estado_rag", lambda: RAG_LISTO)
     return con
+
+
+RAG_LISTO = [Chequeo("Dependencias del RAG", True, "ok"), Chequeo("Colección Chroma", True, "42 fragmentos"),
+             Chequeo("COHERE_API_KEY", True, "presente")]
+RAG_SIN_INGESTA = [RAG_LISTO[0], Chequeo("Colección Chroma", False, "no existe chroma_db: corré `task rag`"), RAG_LISTO[2]]
 
 
 def _app() -> AppTest:
@@ -163,3 +170,23 @@ def test_error_de_la_api_se_ve_en_el_paso_mcp(monkeypatch, conexion):
     at.chat_input[0].set_value("¿Qué tickets tiene el cliente 2?").run()
     assert not at.exception
     assert "[E-103] Permiso denegado." in [e.value for e in at.error]
+
+
+def _radio_rag(at):
+    return next(r for r in at.sidebar.radio if r.label == "RAG")
+
+
+def test_rag_listo_arranca_en_real_sin_aviso(conexion):
+    at = _app()
+    assert not at.exception
+    assert _radio_rag(at).value == "real"
+    assert not [w for w in at.sidebar.warning if "task rag" in w.value]
+    assert any("42 fragmentos" in c.value for c in at.sidebar.caption)
+
+
+def test_rag_sin_ingesta_avisa_task_rag_y_arranca_en_demo(monkeypatch, conexion):
+    monkeypatch.setattr(servicios, "estado_rag", lambda: RAG_SIN_INGESTA)
+    at = _app()
+    assert not at.exception
+    assert _radio_rag(at).value == "demo"
+    assert any("task rag" in w.value for w in at.sidebar.warning)

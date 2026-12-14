@@ -14,6 +14,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - S9 (approved plan, risks): `Agente` and `MemorySaver` live in `st.session_state` so the HITL pause survives reruns; one dedicated event loop in a background thread (`st.cache_resource`) with `run_coroutine_threadsafe`, never `asyncio.run` per click; Approve button disabled after click.
 - S10 (approved plan, tests): `runner.py` and `traza.py` tested with existing fakes; UI tested with `streamlit.testing.AppTest` (timeline and approval card appear). README section on how to run and use the UI.
 - S11 (user, verbatim): "una consulta adicional sobre mi @agente-fibrasur/api-legacy-go/ esta tiene su documetacion, similar a lo que tiene fastapi? /docs ? si no existe se lo podriamos crear?" Chosen: hand-written `openapi.yaml` embedded with `//go:embed`, `GET /docs` (Swagger UI from CDN) and `GET /openapi.yaml`, public (no token), no new Go deps; a test fails if a route is undocumented.
+- S12 (user, verbatim): "cuando quiero hacer preguntas sobre el rag, se puede hacer algo para que cuando se levante la ui verifique que el rag y su base de datos ya este funcional para usar la inferencia de la semana 03? sea el caso de que tengamos que levantarlo podamos usar el taskfile para que lo haga por nosotros?"
 
 ## Tasks
 - [x] T1 (S2,S7) config.toml + .env.example + settings loader, env vars still win — delegated (sonnet, user request) — commit: 38d051a
@@ -25,6 +26,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - [x] T6 (S8) Replace Makefile with Taskfile.yml — inline — commit: see git log (chore: replace Makefile with Taskfile)
 - [x] T7 (S11) API Go docs: openapi.yaml + GET /docs + GET /openapi.yaml, docs_test.go — inline — commit: see git log (feat(api): add OpenAPI spec and Swagger UI)
 - [x] T8 (S5) Graph tab: Graphviz (st.graphviz_chart, offline) with numbered path instead of Mermaid via CDN iframe — inline — commit: see git log (fix(ui): ...)
+- [x] T9 (S12) RAG readiness check (tools_rag.verificar_rag + --verificar CLI), sidebar section with `task rag` hint and demo default, Taskfile rag/rag:ingesta/rag:verificar/todo — inline — commit: see git log (feat(ui): ...)
 
 ## Log
 - L1 (user, original 2026-12-14): "ME gustaria que hagas un plan en el @agente-fibrasur/  de crear usando streamlit  en un dir nuevo dentro de agente-fibrasur de como seria la parte visual de este agente y como se usaria, ademas de donde deberia estar el config para poder levantar todos estos servicios  y que me permita ver paso a paso en las decisiones que hace el agente, y como implementa las tools del mcp de tal manera que sea visual todo lo que hace el agente y el mcp y el rag."
@@ -34,3 +36,4 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - L5 (user, 2026-12-14): "En lugar de usar make podriamos agregar un Taskfile que se encargue de eso?" Makefile replaced by Taskfile.yml (inline).
 - L6 (user, 2026-12-14): "si, avanza con el openapi.yaml y /docs". RED: 3 tests failed (404, missing openapi.yaml). GREEN: 14/14 Go tests with Postgres; spec valid with openapi-spec-validator.
 - L7 (user, 2026-12-14): "algo e la interrfaz que no me gusta es la muestra del grafo [screenshot: blank area, only the Mermaid code expander] se podra mejorar eso?" Cause: Mermaid loaded from CDN inside st.iframe, and `<p>__start__</p>` labels inside `<pre>` parsed as HTML. Fix: DOT from get_graph() rendered by bundled st.graphviz_chart; visited green, last orange, traversed edges numbered by step; Mermaid code kept in expander.
+- L8 (2026-12-14): Found the agent venv lacked the `rag` group and Semana 3 had no chroma_db. Ingestion NOT run by the assistant (it spends the user's Cohere credits); `task rag --dry` checked. Suite: 197 passed, 1 skipped.

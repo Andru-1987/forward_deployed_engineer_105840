@@ -3,12 +3,18 @@
 El agente solo ve `buscar_documentos(consulta, usuario)`. El `usuario` viaja hasta el RAG,
 que lo mapea a un rol y filtra con `where` (ACL): el agente nunca ve fragmentos de otro rol.
 
-Requisitos (una sola vez):
+Requisitos (una sola vez), o simplemente `task rag`:
     uv sync --group rag                                      # en 04_semana/agente-fibrasur
     cd ../../03_semana/rag-tiendasur && uv run python -m rag.ingesta   # crea chroma_db
+
+¿Está listo? (lo mismo que muestra la UI en la barra lateral):
+    uv run --group rag python -m agente.tools_rag --verificar        # sale con 0 si está listo
 """
+import argparse
 import importlib
+import importlib.util
 import sys
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -19,6 +25,7 @@ RUTA_CHROMA = RAIZ_RAG / "chroma_db"  # ruta ABSOLUTA: la de config.toml es rela
 MAX_CARACTERES = 600                  # fragmentos acotados, nunca documentos enteros
 
 COMO_INGESTAR = f"Ingestá primero: cd {RAIZ_RAG} && uv run python -m rag.ingesta"
+DEPENDENCIAS = ("chromadb", "cohere", "pydantic_settings", "rank_bm25")  # el grupo `rag` de pyproject.toml
 
 
 def _modulo_rag(nombre: str):
@@ -58,3 +65,70 @@ def buscar_documentos_con_traza(consulta: str, usuario: str, k: int = 4) -> tupl
 
 def buscar_documentos(consulta: str, usuario: str, k: int = 4) -> list[dict]:
     return buscar_documentos_con_traza(consulta, usuario, k)[0]
+
+
+# --- ¿El RAG real está listo? Lo usan la UI (barra lateral) y el Taskfile (`task rag`) -----------------
+# Solo MIRA: no llama a Cohere (no gasta) ni muestra el valor de ninguna clave.
+
+@dataclass
+class Chequeo:
+    nombre: str
+    ok: bool
+    detalle: str
+
+
+def _contar_fragmentos() -> int:
+    col = _modulo_rag("ingesta").abrir_coleccion(str(RUTA_CHROMA), _modulo_rag("config").cfg.coleccion)
+    return col.count()
+
+
+def _hay_clave_cohere() -> bool:
+    return bool(_modulo_rag("config").Secretos().cohere_api_key.get_secret_value())  # entorno o .env de la S3
+
+
+def verificar_rag() -> list[Chequeo]:
+    """[dependencias, colección, clave]. Si faltan las dependencias, no se intenta nada más."""
+    faltan = [m for m in DEPENDENCIAS if importlib.util.find_spec(m) is None]
+    if faltan:
+        sin_deps = "requiere las dependencias del RAG"
+        return [Chequeo("Dependencias del RAG", False, f"faltan {', '.join(faltan)}: corré `task rag` "
+                                                       f"(o uv sync --group rag)"),
+                Chequeo("Colección Chroma", False, sin_deps),
+                Chequeo("COHERE_API_KEY", False, sin_deps)]
+    dependencias = Chequeo("Dependencias del RAG", True, "grupo `rag` instalado")
+    if not RUTA_CHROMA.exists():
+        coleccion = Chequeo("Colección Chroma", False, f"no existe {RUTA_CHROMA}: corré `task rag`")
+    else:
+        try:
+            n = _contar_fragmentos()
+            coleccion = Chequeo("Colección Chroma", n > 0, f"{n} fragmentos" if n else "vacía: corré `task rag`")
+        except Exception as e:  # colección borrada, versión de Chroma incompatible, etc.
+            coleccion = Chequeo("Colección Chroma", False, f"no se pudo abrir ({type(e).__name__}): corré `task rag`")
+    try:
+        hay = _hay_clave_cohere()
+    except Exception:
+        hay = False
+    clave = Chequeo("COHERE_API_KEY", hay, "presente" if hay else f"falta COHERE_API_KEY: configurala en {RAIZ_RAG / '.env'} "
+                                                                   f"o en el entorno")
+    return [dependencias, coleccion, clave]
+
+
+def rag_listo(chequeos: list[Chequeo] | None = None) -> bool:
+    return all(c.ok for c in (chequeos if chequeos is not None else verificar_rag()))
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Adaptador al RAG de la Semana 3.")
+    p.add_argument("--verificar", action="store_true", help="chequea si el RAG real está listo (sale con 0 o 1)")
+    a = p.parse_args(argv)
+    if not a.verificar:
+        p.print_help()
+        return 0
+    chequeos = verificar_rag()
+    for c in chequeos:
+        print(f"{'OK' if c.ok else 'NO'}  {c.nombre}: {c.detalle}")
+    return 0 if rag_listo(chequeos) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

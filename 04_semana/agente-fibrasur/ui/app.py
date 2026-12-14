@@ -33,13 +33,22 @@ def barra_lateral(cfg) -> tuple[str, str, str, str]:
         usuario = st.selectbox("Usuario", list(usuarios), format_func=lambda u: f"{u} ({usuarios[u]})")
         decisor = st.radio("Decisor", ["reglas", "llm"], format_func=lambda d: {"reglas": "Reglas", "llm": "LLM (Groq)"}[d])
         transporte = st.radio("Transporte MCP", ["stdio", "http"], index=["stdio", "http"].index(cfg.mcp_transporte))
-        rag = st.radio("RAG", ["real", "demo"], index=["real", "demo"].index(fabrica.rag_por_defecto()))
+        chequeos_rag = servicios.estado_rag()
+        rag_listo = all(c.ok for c in chequeos_rag)
+        rag = st.radio("RAG", ["real", "demo"], index=["real", "demo"].index(fabrica.rag_por_defecto(rag_listo)))
         if st.button("Nueva conversación"):
             st.session_state.nueva = st.session_state.get("nueva", 0) + 1
         st.subheader("Servicios")
         for nombre, ok, detalle in servicios.estado_servicios(cfg, transporte):
             st.markdown(f"{'OK' if ok else 'NO'} · **{nombre}**")
             st.caption(detalle)
+        st.subheader("RAG (Semana 3)")
+        if not rag_listo:
+            st.warning("El RAG real no está listo: corré `task rag` (instala dependencias e ingesta los "
+                       "documentos con Cohere) y recargá la página. Mientras tanto, usá el RAG demo.")
+        for c in chequeos_rag:
+            st.markdown(f"{'OK' if c.ok else 'NO'} · **{c.nombre}**")
+            st.caption(c.detalle)
     return usuario, decisor, transporte, rag
 
 

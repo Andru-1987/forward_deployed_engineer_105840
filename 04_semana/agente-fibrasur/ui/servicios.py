@@ -49,7 +49,11 @@ def estado_servicios(cfg: Config, transporte: str) -> list[tuple[str, bool, str]
     return [
         ("API legacy", _api_arriba(cfg.api_url), cfg.api_url),
         mcp,
-        ("RAG: colección Chroma", tools_rag.RUTA_CHROMA.exists(), str(tools_rag.RUTA_CHROMA)),
         ("GROQ_API_KEY", _hay_clave("GROQ_API_KEY"), "decisor con LLM"),
-        ("COHERE_API_KEY", _hay_clave("COHERE_API_KEY"), "RAG real"),
     ]
+
+
+def estado_rag() -> list[tools_rag.Chequeo]:
+    """¿El RAG real de la Semana 3 está listo? (dependencias, colección con fragmentos, COHERE_API_KEY).
+    El mismo chequeo que `task rag` y `python -m agente.tools_rag --verificar`."""
+    return tools_rag.verificar_rag()

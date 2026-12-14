@@ -10,7 +10,7 @@ from agente.config import Config
 from agente.llm import llm_groq
 from agente.login import obtener_token
 from agente.mcp_cliente import HerramientasMCP, herramientas_para
-from agente.tools_rag import RUTA_CHROMA, buscar_documentos_con_traza
+from agente.tools_rag import buscar_documentos_con_traza
 from agente.usuarios import rol_de
 
 from .traza import Registro, con_traza_llm, con_traza_mcp, con_traza_rag
@@ -26,8 +26,9 @@ class Sesion:
     rag: str  # descripción del RAG en uso (para mostrarla)
 
 
-def rag_por_defecto() -> str:
-    return "real" if RUTA_CHROMA.exists() else "demo"
+def rag_por_defecto(listo: bool) -> str:
+    """RAG real solo si está listo (ver `servicios.estado_rag`); si no, el demo, para que la UI igual funcione."""
+    return "real" if listo else "demo"
 
 
 async def crear_sesion(usuario: str, decisor: str, transporte: str, rag: str, cfg: Config,
