@@ -199,6 +199,13 @@ curl -s localhost:8080/reglas -H "Authorization: Bearer $RRHH" | jq '.reglas'
 ]
 ```
 
+La documentación de la API, al estilo del `/docs` de FastAPI (sin token):
+
+- **http://localhost:8080/docs**: Swagger UI. **Authorize** → `oauth2` con `fibrasur-soporte` / `soporte-secret` (*Client credentials location: Request body*), y se prueban los endpoints desde el navegador. Swagger UI se carga desde un CDN: hace falta internet.
+- **http://localhost:8080/openapi.yaml**: la especificación OpenAPI 3.
+
+A diferencia de FastAPI, `net/http` no genera la especificación desde el código: `openapi.yaml` se escribe a mano y se embebe en el binario con `//go:embed` (`docs.go`). Para que no quede desactualizada, `docs_test.go` falla si una ruta de `handlers.go` no está documentada. Documentar una API legacy que no trae docs es trabajo típico de un FDE.
+
 **Verificación:** ¿qué ve el agente si un usuario de rrhh pide listar tickets? → Un 403 `E-103`. Ningún prompt ni aprobación cambia eso: lo decide la API.
 
 **Se rompe a propósito:** firmá un token vencido con el secreto de demo y probalo.
@@ -660,7 +667,7 @@ Límites de diseño, a propósito:
 | Ruta | Qué hay |
 |---|---|
 | `docker-compose.yml` | Postgres (5433) + API (8080). Secretos de demo |
-| `api-legacy-go/` | API Go: `handlers.go` (CRUD), `auth.go` (OAuth2/JWT), `reglas.go` (`/reglas`), `migrations/001_init.sql` (esquema + seed), `api_test.go` |
+| `api-legacy-go/` | API Go: `handlers.go` (CRUD), `auth.go` (OAuth2/JWT), `reglas.go` (`/reglas`), `docs.go` + `openapi.yaml` (`/docs`, `/openapi.yaml`), `migrations/001_init.sql` (esquema + seed), `api_test.go` |
 | `mcp_server/api.py` | Cliente HTTP de la API + normalización de rarezas + traducción de errores |
 | `mcp_server/server.py` | Servidor `MCPServer` (SDK `mcp` 2.x): 5 tools + resource `reglas://api`, `--transport stdio\|http` |
 | `agente/cliente_mcp_crudo.py` | Cliente MCP a mano (paso 2 y 3) |

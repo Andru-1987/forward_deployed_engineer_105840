@@ -13,6 +13,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - S8 (startup, rewritten by L5): `Taskfile.yml` with `task up` (`docker compose up -d --build`), `task ui` (`uv run --group ui streamlit run ui/app.py`), `task down`; no Makefile. Streamlit in new `[dependency-groups] ui`.
 - S9 (approved plan, risks): `Agente` and `MemorySaver` live in `st.session_state` so the HITL pause survives reruns; one dedicated event loop in a background thread (`st.cache_resource`) with `run_coroutine_threadsafe`, never `asyncio.run` per click; Approve button disabled after click.
 - S10 (approved plan, tests): `runner.py` and `traza.py` tested with existing fakes; UI tested with `streamlit.testing.AppTest` (timeline and approval card appear). README section on how to run and use the UI.
+- S11 (user, verbatim): "una consulta adicional sobre mi @agente-fibrasur/api-legacy-go/ esta tiene su documetacion, similar a lo que tiene fastapi? /docs ? si no existe se lo podriamos crear?" Chosen: hand-written `openapi.yaml` embedded with `//go:embed`, `GET /docs` (Swagger UI from CDN) and `GET /openapi.yaml`, public (no token), no new Go deps; a test fails if a route is undocumented.
 
 ## Tasks
 - [x] T1 (S2,S7) config.toml + .env.example + settings loader, env vars still win — delegated (sonnet, user request) — commit: 38d051a
@@ -22,6 +23,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - [x] T5 (S8,S10) Makefile + README section (Makefile replaced by Taskfile.yml in T6) — delegated — commit: 11c04f5
 
 - [x] T6 (S8) Replace Makefile with Taskfile.yml — inline — commit: see git log (chore: replace Makefile with Taskfile)
+- [x] T7 (S11) API Go docs: openapi.yaml + GET /docs + GET /openapi.yaml, docs_test.go — inline — commit: see git log (feat(api): add OpenAPI spec and Swagger UI)
 
 ## Log
 - L1 (user, original 2026-12-14): "ME gustaria que hagas un plan en el @agente-fibrasur/  de crear usando streamlit  en un dir nuevo dentro de agente-fibrasur de como seria la parte visual de este agente y como se usaria, ademas de donde deberia estar el config para poder levantar todos estos servicios  y que me permita ver paso a paso en las decisiones que hace el agente, y como implementa las tools del mcp de tal manera que sea visual todo lo que hace el agente y el mcp y el rag."
@@ -29,3 +31,4 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - L3: Key facts from exploration: `construir_grafo` already takes injected `buscar_docs`, `llamar_mcp`, `decidir`; each MCP call opens its own session (`agente/mcp_cliente.py:70-76`); `tools_rag.buscar_documentos` drops the RAG `Traza`; `agente_con_mcp` passes `mcp.llamar_tool` directly (no hook).
 - L4: Implemented T1-T5 by one Sonnet writer. Deviations: extra files `ui/fabrica.py` (real session factory, swapped by fakes in tests) and `ui/servicios.py` (sidebar data); sidebar also offers RAG real/demo (demo = `escenarios.rag_demo`); config uses stdlib `tomllib` + `os.environ` (no pydantic-settings), secrets still read by `llm.py` via python-dotenv; core hooks are `al_actualizar` in `iniciar`/`reanudar` and `envolver_mcp` in `agente_con_mcp`/`nuevo_agente`; streamlit pinned `>=1.68` (`st.iframe`, `st.components.v1.html` is deprecated).
 - L5 (user, 2026-12-14): "En lugar de usar make podriamos agregar un Taskfile que se encargue de eso?" Makefile replaced by Taskfile.yml (inline).
+- L6 (user, 2026-12-14): "si, avanza con el openapi.yaml y /docs". RED: 3 tests failed (404, missing openapi.yaml). GREEN: 14/14 Go tests with Postgres; spec valid with openapi-spec-validator.

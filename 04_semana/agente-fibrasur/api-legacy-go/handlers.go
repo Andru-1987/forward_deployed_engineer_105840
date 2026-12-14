@@ -32,6 +32,9 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /tickets", a.requiere("tickets:write", a.crearTicket))
 	mux.HandleFunc("PUT /tickets/{id}", a.requiere("tickets:write", a.actualizarTicket))
 	mux.HandleFunc("DELETE /tickets/{id}", a.requiere("tickets:delete", a.borrarTicket))
+	// Documentación pública (sin token): no expone datos, solo el contrato. Ver docs.go.
+	mux.HandleFunc("GET /openapi.yaml", a.openapi)
+	mux.HandleFunc("GET /docs", a.docs)
 	return a.conLatencia(mux)
 }
 

@@ -1,0 +1,434 @@
+openapi: 3.0.3
+info:
+  title: API legacy FibraSur
+  version: "1.0"
+  description: |
+    CRUD de tickets de soporte sobre PostgreSQL, con OAuth2 `client_credentials`.
+
+    Es una API **legacy a propósito**. Rarezas que el servidor MCP normaliza:
+    - `cod_estado` es `A` (abierto) o `C` (cerrado), no un texto ni un booleano.
+    - `fecha_alta` viaja como `dd/mm/yyyy`.
+    - Los errores usan un envelope propio: `{"codigo": "E-xxx", "mensaje": "..."}`.
+    - La concurrencia se maneja con `version`: para actualizar hay que mandar la versión actual.
+
+    Cómo probarla desde esta página:
+    1. **Authorize** → `oauth2`, con `client_id` = `fibrasur-soporte` y `client_secret` = `soporte-secret`
+       (datos de demo del seed). Elegir *Client credentials location: Request body*.
+    2. O pedir el token con `POST /oauth/token` y pegarlo en **Authorize** → `bearer`.
+
+    Este archivo se escribe a mano (net/http no lo genera). `docs_test.go` falla si una ruta no está documentada.
+servers:
+  - url: /
+tags:
+  - name: auth
+    description: Emisión de tokens OAuth2
+  - name: reglas
+    description: El contrato de negocio y de permisos
+  - name: clientes
+  - name: tickets
+  - name: documentación
+
+paths:
+  /oauth/token:
+    post:
+      tags: [auth]
+      summary: Pedir un token (client_credentials)
+      description: El token es un JWT HS256 que vence en `TOKEN_TTL_SECONDS` (300 por defecto). Trae los scopes del rol.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, client_id, client_secret]
+              properties:
+                grant_type:
+                  type: string
+                  enum: [client_credentials]
+                client_id:
+                  type: string
+                  enum: [fibrasur-soporte, fibrasur-rrhh, fibrasur-admin]
+                client_secret:
+                  type: string
+                  example: soporte-secret
+      responses:
+        "200":
+          description: Token emitido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          description: "Credenciales inválidas (E-101)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example: { codigo: E-101, mensaje: credenciales invalidas }
+
+  /reglas:
+    get:
+      tags: [reglas]
+      summary: Reglas de negocio, permisos y códigos de error
+      description: Pide un token válido, sin scope particular (incluso el de rrhh sirve).
+      security:
+        - oauth2: []
+        - bearer: []
+      responses:
+        "200":
+          description: Las reglas, legibles por humanos y por el agente
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estados:
+                    type: object
+                    additionalProperties: { type: string }
+                    example: { A: abierto, C: cerrado }
+                  prioridades:
+                    type: array
+                    items: { type: string }
+                  permisos:
+                    type: object
+                    additionalProperties: { type: string }
+                  reglas:
+                    type: array
+                    items: { type: string }
+                  errores:
+                    type: object
+                    additionalProperties: { type: string }
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+
+  /clientes/{id}:
+    get:
+      tags: [clientes]
+      summary: Consultar un cliente
+      security:
+        - oauth2: [tickets:read]
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: El cliente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cliente"
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+
+  /tickets:
+    get:
+      tags: [tickets]
+      summary: Listar tickets
+      description: Devuelve un array (sin envelope), ordenado por id.
+      security:
+        - oauth2: [tickets:read]
+        - bearer: []
+      parameters:
+        - name: cod_cliente
+          in: query
+          description: Filtra por cliente (0 o ausente = todos)
+          schema: { type: integer }
+        - name: cod_estado
+          in: query
+          description: Filtra por estado
+          schema:
+            type: string
+            enum: [A, C]
+      responses:
+        "200":
+          description: Los tickets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Ticket"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+    post:
+      tags: [tickets]
+      summary: Crear un ticket
+      description: "Regla: la prioridad `critica` solo se permite para clientes con SLA Oro o Plata."
+      security:
+        - oauth2: [tickets:write]
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cod_cliente, asunto]
+              properties:
+                cod_cliente: { type: integer, example: 2 }
+                asunto: { type: string, example: Router reinicia solo }
+                descripcion: { type: string }
+                prioridad:
+                  $ref: "#/components/schemas/Prioridad"
+      responses:
+        "201":
+          description: Ticket creado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+        "422":
+          $ref: "#/components/responses/ReglaDeNegocio"
+
+  /tickets/{id}:
+    get:
+      tags: [tickets]
+      summary: Consultar un ticket
+      security:
+        - oauth2: [tickets:read]
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: El ticket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+    put:
+      tags: [tickets]
+      summary: Actualizar un ticket (parcial, con versión)
+      description: |
+        Solo se cambian los campos enviados. `version` es obligatoria y tiene que ser la actual:
+        si el ticket cambió, responde 409 (E-105). Cada actualización suma 1 a la versión.
+
+        Reglas: no se puede cerrar (`cod_estado` = `C`) sin una `resolucion` no vacía;
+        la prioridad `critica` solo aplica a clientes con SLA Oro o Plata.
+      security:
+        - oauth2: [tickets:write]
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { type: integer, example: 1 }
+                asunto: { type: string }
+                descripcion: { type: string }
+                prioridad:
+                  $ref: "#/components/schemas/Prioridad"
+                cod_estado:
+                  $ref: "#/components/schemas/CodEstado"
+                resolucion: { type: string }
+            example: { version: 1, cod_estado: C, resolucion: Se reemplazo el router }
+      responses:
+        "200":
+          description: Ticket actualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ticket"
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+        "409":
+          description: "Conflicto de versión (E-105): volver a consultar el ticket y reintentar con la versión actual"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example: { codigo: E-105, mensaje: "conflicto de version: el ticket esta en la version 2" }
+        "422":
+          $ref: "#/components/responses/ReglaDeNegocio"
+    delete:
+      tags: [tickets]
+      summary: Borrar un ticket
+      description: Solo el rol admin tiene `tickets:delete`. El servidor MCP no expone esta operación.
+      security:
+        - oauth2: [tickets:delete]
+        - bearer: []
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Borrado
+        "400":
+          $ref: "#/components/responses/PedidoMalFormado"
+        "401":
+          $ref: "#/components/responses/NoAutenticado"
+        "403":
+          $ref: "#/components/responses/SinScope"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+
+  /openapi.yaml:
+    get:
+      tags: [documentación]
+      summary: Esta especificación (OpenAPI 3)
+      security: []
+      responses:
+        "200":
+          description: El YAML
+          content:
+            application/yaml:
+              schema: { type: string }
+
+  /docs:
+    get:
+      tags: [documentación]
+      summary: Esta página (Swagger UI)
+      security: []
+      responses:
+        "200":
+          description: HTML
+          content:
+            text/html:
+              schema: { type: string }
+
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      description: "client_credentials. Clientes de demo: fibrasur-soporte / soporte-secret, fibrasur-rrhh / rrhh-secret, fibrasur-admin / admin-secret."
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth/token
+          scopes:
+            tickets:read: Leer clientes y tickets (soporte, admin)
+            tickets:write: Crear y actualizar tickets (soporte, admin)
+            tickets:delete: Borrar tickets (solo admin)
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Un access_token obtenido en POST /oauth/token
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Numérico; si no lo es, 400 (E-107)
+      schema: { type: integer }
+
+  schemas:
+    Error:
+      type: object
+      description: Envelope de error propio del legacy (no es el estándar RFC 7807)
+      required: [codigo, mensaje]
+      properties:
+        codigo:
+          type: string
+          enum: [E-101, E-102, E-103, E-104, E-105, E-106, E-107, E-108, E-500]
+        mensaje: { type: string }
+    Token:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: Bearer }
+        expires_in: { type: integer, example: 300 }
+        scope: { type: string, example: tickets:read tickets:write }
+    Prioridad:
+      type: string
+      enum: [baja, media, alta, critica]
+      default: media
+    CodEstado:
+      type: string
+      enum: [A, C]
+      description: A = abierto, C = cerrado
+    Cliente:
+      type: object
+      properties:
+        cod_cliente: { type: integer, example: 2 }
+        razon_social: { type: string, example: Clinica Santa Ana }
+        plan: { type: string, example: Empresas, description: "Hogar | Pyme | Empresas" }
+        sla: { type: string, nullable: true, example: Oro, description: "Oro | Plata | null" }
+    Ticket:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        cod_cliente: { type: integer, example: 2 }
+        asunto: { type: string, example: ERR_9921_X en router FS3000 }
+        descripcion: { type: string }
+        prioridad:
+          $ref: "#/components/schemas/Prioridad"
+        cod_estado:
+          $ref: "#/components/schemas/CodEstado"
+        resolucion: { type: string, nullable: true }
+        fecha_alta: { type: string, example: 14/12/2026, description: "dd/mm/yyyy (legacy)" }
+        version: { type: integer, example: 1 }
+
+  responses:
+    PedidoMalFormado:
+      description: "Pedido mal formado (E-107): JSON inválido, campo desconocido, id no numérico o falta un campo"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { codigo: E-107, mensaje: el id debe ser numerico }
+    NoAutenticado:
+      description: "Sin token o token inválido (E-102), o token vencido (E-108: pedir uno nuevo)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { codigo: E-108, mensaje: "token vencido: pedir uno nuevo en /oauth/token" }
+    SinScope:
+      description: "El rol no tiene el scope (E-103). No reintentar."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { codigo: E-103, mensaje: "el rol 'rrhh' no tiene el scope tickets:read" }
+    NoEncontrado:
+      description: No encontrado (E-106)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { codigo: E-106, mensaje: ticket no encontrado }
+    ReglaDeNegocio:
+      description: "Regla de negocio violada (E-104)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example: { codigo: E-104, mensaje: la prioridad critica solo aplica a clientes con SLA Oro o Plata }
