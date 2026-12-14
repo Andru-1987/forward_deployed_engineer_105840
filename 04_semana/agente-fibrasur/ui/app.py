@@ -15,8 +15,8 @@ import streamlit as st  # noqa: E402
 
 from agente.config import cargar_config  # noqa: E402
 from ui import fabrica, servicios  # noqa: E402
-from ui.paneles import chat, decision  # noqa: E402
-from ui.runner import crear_bucle, ejecutar, iniciar_con_traza, reanudar_con_traza  # noqa: E402
+from ui.paneles import chat, decision, grafo, mcp  # noqa: E402
+from ui.runner import crear_bucle, ejecutar, estado_de, iniciar_con_traza, reanudar_con_traza  # noqa: E402
 
 st.set_page_config(page_title="Agente FibraSur", layout="wide")
 
@@ -88,8 +88,22 @@ def main() -> None:
             st.error(st.session_state.pop("error"))
     sesion = st.session_state.sesion
     with derecha:
-        st.subheader("Paso a paso")
-        decision.linea_tiempo(sesion.registro.eventos if sesion else [])
+        pasos, diagrama, catalogo, estado = st.tabs(["Paso a paso", "Grafo", "Catálogo MCP", "Estado"])
+        with pasos:
+            decision.linea_tiempo(sesion.registro.eventos if sesion else [])
+        valores = ejecutar(bucle(), estado_de(sesion.agente, sesion.thread_id)) if sesion else {}
+        with diagrama:
+            if sesion:
+                grafo.diagrama(sesion.agente.grafo, valores.get("historial", []))
+            else:
+                st.info("El diagrama aparece con la primera consulta.")
+        with catalogo:
+            if sesion:
+                mcp.catalogo(sesion.mcp)
+            else:
+                st.info("El catálogo se carga al conectar con el servidor MCP (primera consulta).")
+        with estado:
+            grafo.estado(valores) if sesion else st.info("Todavía no hay estado.")
 
     if tarea:  # recién ahora, con la pantalla ya dibujada (botones deshabilitados), se corre el agente
         try:

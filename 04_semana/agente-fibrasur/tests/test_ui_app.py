@@ -1,4 +1,5 @@
 """La UI de Streamlit con `AppTest`: agente de mentira (MCP y RAG falsos), sin Docker, sin red, sin claves."""
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,24 @@ APP = str(Path(__file__).resolve().parent.parent / "ui" / "app.py")
 TOOLS = [tool_mcp("listar_tickets", True), tool_mcp("crear_ticket", False, parametros=("cod_cliente", "asunto", "prioridad"))]
 LISTA = {"total": 1, "tickets": [{"id": 1, "cod_cliente": 2, "asunto": "Router", "prioridad": "alta",
                                   "estado": "abierto", "version": 1, "fecha_alta": "2026-12-10"}]}
+VECTORIAL = [{"id": "doc-1", "distancia": 0.1}]
+
+
+@dataclass
+class TrazaFalsa:  # misma forma que rag.recuperacion.Traza de la Semana 3
+    usuario: str = "ana.soporte"
+    rol: str = "soporte"
+    filtro: dict = field(default_factory=lambda: {"rol": "soporte"})
+    visibles: int = 3
+    total: int = 5
+    docs_visibles: list = field(default_factory=lambda: ["doc.md"])
+    docs_excluidos: list = field(default_factory=lambda: ["rrhh.md"])
+    vectorial: list = field(default_factory=lambda: VECTORIAL)
+    lexica: list = field(default_factory=lambda: [{"id": "doc-1", "score": 2.0}])
+    rrf: list = field(default_factory=lambda: [{"id": "doc-1", "score": 0.03}])
+    resultados: list = field(default_factory=list)
+
+
 FRAG = {"fragmento_id": "doc-1", "documento": "doc.md", "seccion": "S", "texto": "SLA Oro: 4 horas."}
 CREAR = "Creá un ticket para el cliente 2 con prioridad alta: Router reinicia solo"
 
@@ -28,7 +47,7 @@ def conexion(monkeypatch):
     async def crear_sesion_falsa(usuario, decisor, transporte, rag, cfg, thread_id):
         registro = Registro()
         mcp = HerramientasMCP(TOOLS, con)
-        agente = agente_con_mcp(usuario, mcp, buscar_docs=con_traza_rag(lambda c, u: [FRAG], registro),
+        agente = agente_con_mcp(usuario, mcp, buscar_docs=con_traza_rag(lambda c, u: ([FRAG], TrazaFalsa()), registro),
                                 envolver_mcp=lambda f: con_traza_mcp(f, registro))
         return fabrica.Sesion(usuario, agente, mcp, registro, thread_id, "RAG de mentira")
 
@@ -42,7 +61,8 @@ def _app() -> AppTest:
 
 
 def _expanders(at) -> list[str]:
-    return [e.label for e in at.expander]
+    """Los pasos de la línea de tiempo (el expander 'Código Mermaid' de la pestaña Grafo no cuenta)."""
+    return [e.label for e in at.expander if e.label[0].isdigit()]
 
 
 def test_la_app_arranca_con_la_barra_lateral_y_sin_pasos(conexion):
@@ -107,3 +127,37 @@ def test_los_botones_de_aprobacion_se_deshabilitan_tras_el_clic():
 
     at = AppTest.from_function(pantalla).run()
     assert [b.disabled for b in at.button] == [True, True]
+
+
+def test_el_paso_rag_muestra_rol_fragmentos_y_ranking(conexion):
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.run()
+    at.chat_input[0].set_value("¿Cuánto tarda el SLA Oro?").run()
+    assert not at.exception
+    texto = " ".join(m.value for m in at.markdown)
+    assert "Rol que filtró:** `soporte`" in texto and "SLA Oro: 4 horas." in texto
+    assert "rrhh.md" in " ".join(c.value for c in at.caption)
+    assert {"Vectorial", "Léxica (BM25)", "RRF (fusión)"} <= {t.label for t in at.tabs}
+
+
+def test_las_pestanas_grafo_catalogo_y_estado_aparecen_tras_la_primera_consulta(conexion):
+    at = _app()
+    assert {"Paso a paso", "Grafo", "Catálogo MCP", "Estado"} <= {t.label for t in at.tabs}
+    assert any("El diagrama aparece" in i.value for i in at.info)
+    at.chat_input[0].set_value("¿Qué tickets tiene el cliente 2?").run()
+    assert not at.exception
+    assert any("graph TD" in c.value or "flowchart" in c.value for c in at.code)  # Mermaid de get_graph()
+    assert any("style decidir" in c.value for c in at.code)  # nodo visitado resaltado
+    tools = {fila["tool"]: fila["tipo"] for fila in at.dataframe[0].value.to_dict("records")}
+    assert tools == {"listar_tickets": "lectura", "crear_ticket": "escritura (requiere aprobación)"}
+    assert any(j.value and "listar_tickets" in j.value for j in at.json)  # estado completo: la evidencia de la API
+
+
+def test_error_de_la_api_se_ve_en_el_paso_mcp(monkeypatch, conexion):
+    from tests.falsos_mcp import error_mcp
+
+    conexion.respuestas[:] = [error_mcp("Error executing tool x: [E-103] Permiso denegado.")]
+    at = _app()
+    at.chat_input[0].set_value("¿Qué tickets tiene el cliente 2?").run()
+    assert not at.exception
+    assert "[E-103] Permiso denegado." in [e.value for e in at.error]

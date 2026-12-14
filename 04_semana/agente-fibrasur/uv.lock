@@ -70,7 +70,7 @@ rag = [
     { name = "pydantic-settings", specifier = ">=2.3" },
     { name = "rank-bm25", specifier = ">=0.2.2" },
 ]
-ui = [{ name = "streamlit", specifier = ">=1.40" }]
+ui = [{ name = "streamlit", specifier = ">=1.68" }]
 
 [[package]]
 name = "aiohappyeyeballs"
