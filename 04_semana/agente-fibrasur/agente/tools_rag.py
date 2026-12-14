@@ -38,7 +38,8 @@ def _recursos(api_key: str):
     return col, _modulo_rag("embeddings").CohereEmbedder(api_key=api_key)
 
 
-def buscar_documentos(consulta: str, usuario: str, k: int = 4) -> list[dict]:
+def buscar_documentos_con_traza(consulta: str, usuario: str, k: int = 4) -> tuple[list[dict], object]:
+    """Lo mismo que `buscar_documentos`, y además la `Traza` del RAG (vectorial, léxica, RRF, filtro por rol)."""
     if not RUTA_CHROMA.exists():
         raise RuntimeError(f"No existe la colección del RAG en {RUTA_CHROMA}. {COMO_INGESTAR}")
     api_key = _modulo_rag("config").Secretos().cohere_api_key.get_secret_value()  # se lee al llamar, no al importar
@@ -47,8 +48,13 @@ def buscar_documentos(consulta: str, usuario: str, k: int = 4) -> list[dict]:
                            f"Configurala en {RAIZ_RAG / '.env'} o en el entorno.")
     col, embedder = _recursos(api_key)
     traza = _modulo_rag("recuperacion").buscar(consulta, usuario, k, col, embedder, modo="hibrida")  # PermissionError si no hay rol
-    return [
+    fragmentos = [
         {"fragmento_id": r.fragmento_id, "documento": r.documento, "seccion": r.seccion,
          "texto": r.texto[:MAX_CARACTERES]}
         for r in traza.resultados[:k]
     ]
+    return fragmentos, traza
+
+
+def buscar_documentos(consulta: str, usuario: str, k: int = 4) -> list[dict]:
+    return buscar_documentos_con_traza(consulta, usuario, k)[0]
