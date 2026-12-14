@@ -528,6 +528,32 @@ Fragmento real del 7b (el número de ticket cambia en cada corrida):
 
 **Verificación:** ¿la base queda sucia después de los escenarios? → No. Cada escenario borra los tickets que creó (con un cliente admin directo, no con el agente). Al terminar, `GET /tickets` devuelve solo los tickets 1, 2 y 3, en versión 1.
 
+### Extra — La UI visual (Streamlit)
+
+**Objetivo:** ver, paso a paso, qué decide el agente, qué lee del RAG y qué tools del MCP usa; y aprobar o rechazar las escrituras con un botón.
+
+```bash
+make up    # Postgres + API Go (equivale a docker compose up -d --build)
+make ui    # uv run --group ui streamlit run ui/app.py  -> http://localhost:8501
+make down  # apagar
+```
+
+**Cómo se usa:**
+
+1. En la barra lateral elegí el **usuario** (su rol filtra el RAG y define el token), el **decisor** (`Reglas` o `LLM (Groq)`, este necesita `GROQ_API_KEY`), el **transporte MCP** y el **RAG** (`real` si ingestaste la Semana 3; si no, `demo`). Abajo ves el estado de los servicios.
+2. Escribí una consulta, por ejemplo `¿Qué tickets tiene el cliente 2?` o `Creá un ticket para el cliente 2 con prioridad alta: Router reinicia solo`.
+3. A la derecha, **Paso a paso** muestra un desplegable por nodo del grafo, con su duración: `decidir` (camino, motivo y la salida cruda del LLM), `rag` (rol que filtró, fragmentos y ranking vectorial / BM25 / RRF), `mcp_leer` y `mcp_escribir` (tool, argumentos, respuesta o error traducido) y `pedir_aprobacion`.
+4. Si el grafo pausó en `interrupt`, aparece una tarjeta con el resumen y los botones **Aprobar** / **Rechazar**. Los botones solo mandan `"aprobar"` o `"rechazar"`: las reglas de seguridad (`tools_lectura`, `APROBAR`, el cerrojo por conversación) siguen viviendo en el grafo, no en la pantalla.
+5. Las otras pestañas: **Grafo** (Mermaid con los nodos recorridos en verde; carga Mermaid desde un CDN), **Catálogo MCP** (`tools/list` con su `readOnlyHint`) y **Estado** (el `EstadoAgente` completo).
+
+**Dónde está la configuración:** `config.toml` (versionado, sin secretos: `api_url`, `[mcp]`, `[agente] max_pasos`, `[llm] modelo`, `[rag] ruta`) y `.env` (ignorado por git: `GROQ_API_KEY`, `COHERE_API_KEY`; copiá `.env.example`). Las variables de entorno `API_URL` y `AGENTE_MAX_PASOS`, si existen, pisan al `config.toml`. `docker-compose.yml` sigue levantando solo `db` + `api`: el servidor MCP no es un servicio, la UI lo lanza por stdio.
+
+**Cómo funciona por dentro:** `ui/traza.py` envuelve las funciones que el grafo ya recibe por inyección (`buscar_docs`, `llamar_mcp`, el LLM) y convierte cada actualización de `grafo.astream(stream_mode="updates")` en un evento. `ui/runner.py` corre `iniciar` / `reanudar` con esa traza, en un único event loop de fondo (`st.cache_resource`), y el `Agente` con su `MemorySaver` vive en `st.session_state` para que la pausa sobreviva a los reruns de Streamlit.
+
+**Tests de la UI:** `tests/test_ui_app.py` usa `streamlit.testing.v1.AppTest` con un MCP y un RAG falsos (sin Docker, sin red, sin claves); se salta si no instalaste el grupo `ui` (`uv sync --group ui`; para correrlos: `uv run --group ui pytest`).
+
+**Verificación:** ¿qué pasa si hacés doble clic en Aprobar? → Al primer clic los botones se deshabilitan, y aunque llegaran dos `"aprobar"`, el cerrojo por `thread_id` del agente hace que solo uno encuentre el grafo pausado: la escritura ocurre una sola vez.
+
 ---
 
 ## 4. stdio vs streamable HTTP
@@ -643,6 +669,9 @@ Límites de diseño, a propósito:
 | `agente/tools_rag.py` / `usuarios.py` / `login.py` | RAG de la Semana 3 por import, usuario → rol, login OAuth2 |
 | `agente/apoyo_demo.py` | Solo demo/tests: admin, token vencido, servidor HTTP efímero |
 | `escenarios.py` | Los 7 escenarios con traza (+ RAG DEMO) |
+| `agente/config.py` / `config.toml` / `.env.example` | Parámetros versionados (la variable de entorno gana) y plantilla de secretos |
+| `ui/` | La UI de Streamlit: `app.py`, `traza.py` (eventos y wrappers), `runner.py` (corre el grafo con traza), `fabrica.py`, `servicios.py`, `paneles/` |
+| `Makefile` | `make up`, `make ui`, `make down` |
 | `tests/` | 153 tests Python: 151 pasan, 2 se saltean sin el grupo `rag` / RAG real (unitarios con fakes + integración con la API real) |
 
 ## 11. Glosario
