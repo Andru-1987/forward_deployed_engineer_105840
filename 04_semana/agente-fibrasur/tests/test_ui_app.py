@@ -148,6 +148,8 @@ def test_las_pestanas_grafo_catalogo_y_estado_aparecen_tras_la_primera_consulta(
     assert not at.exception
     assert any("graph TD" in c.value or "flowchart" in c.value for c in at.code)  # Mermaid de get_graph()
     assert any("style decidir" in c.value for c in at.code)  # nodo visitado resaltado
+    diagramas = at.get("graphviz_chart")  # el dibujo: Graphviz nativo de Streamlit, sin CDN
+    assert len(diagramas) == 1 and '"decidir" -> "mcp_leer" [label="2"' in diagramas[0].proto.spec
     tools = {fila["tool"]: fila["tipo"] for fila in at.dataframe[0].value.to_dict("records")}
     assert tools == {"listar_tickets": "lectura", "crear_ticket": "escritura (requiere aprobación)"}
     assert any(j.value and "listar_tickets" in j.value for j in at.json)  # estado completo: la evidencia de la API

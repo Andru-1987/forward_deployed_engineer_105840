@@ -553,7 +553,7 @@ Los atajos usan [Task](https://taskfile.dev) (`Taskfile.yml`). Sin Task instalad
 2. Escribí una consulta, por ejemplo `¿Qué tickets tiene el cliente 2?` o `Creá un ticket para el cliente 2 con prioridad alta: Router reinicia solo`.
 3. A la derecha, **Paso a paso** muestra un desplegable por nodo del grafo, con su duración: `decidir` (camino, motivo y la salida cruda del LLM), `rag` (rol que filtró, fragmentos y ranking vectorial / BM25 / RRF), `mcp_leer` y `mcp_escribir` (tool, argumentos, respuesta o error traducido) y `pedir_aprobacion`.
 4. Si el grafo pausó en `interrupt`, aparece una tarjeta con el resumen y los botones **Aprobar** / **Rechazar**. Los botones solo mandan `"aprobar"` o `"rechazar"`: las reglas de seguridad (`tools_lectura`, `APROBAR`, el cerrojo por conversación) siguen viviendo en el grafo, no en la pantalla.
-5. Las otras pestañas: **Grafo** (Mermaid con los nodos recorridos en verde; carga Mermaid desde un CDN), **Catálogo MCP** (`tools/list` con su `readOnlyHint`) y **Estado** (el `EstadoAgente` completo).
+5. Las otras pestañas: **Grafo** (Graphviz nativo de Streamlit, sin CDN: nodos recorridos en verde, el último en naranja, flechas numeradas con el orden de los pasos), **Catálogo MCP** (`tools/list` con su `readOnlyHint`) y **Estado** (el `EstadoAgente` completo).
 
 **Dónde está la configuración:** `config.toml` (versionado, sin secretos: `api_url`, `[mcp]`, `[agente] max_pasos`, `[llm] modelo`, `[rag] ruta`) y `.env` (ignorado por git: `GROQ_API_KEY`, `COHERE_API_KEY`; copiá `.env.example`). Las variables de entorno `API_URL` y `AGENTE_MAX_PASOS`, si existen, pisan al `config.toml`. `docker-compose.yml` sigue levantando solo `db` + `api`: el servidor MCP no es un servicio, la UI lo lanza por stdio.
 

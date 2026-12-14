@@ -24,6 +24,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 
 - [x] T6 (S8) Replace Makefile with Taskfile.yml — inline — commit: see git log (chore: replace Makefile with Taskfile)
 - [x] T7 (S11) API Go docs: openapi.yaml + GET /docs + GET /openapi.yaml, docs_test.go — inline — commit: see git log (feat(api): add OpenAPI spec and Swagger UI)
+- [x] T8 (S5) Graph tab: Graphviz (st.graphviz_chart, offline) with numbered path instead of Mermaid via CDN iframe — inline — commit: see git log (fix(ui): ...)
 
 ## Log
 - L1 (user, original 2026-12-14): "ME gustaria que hagas un plan en el @agente-fibrasur/  de crear usando streamlit  en un dir nuevo dentro de agente-fibrasur de como seria la parte visual de este agente y como se usaria, ademas de donde deberia estar el config para poder levantar todos estos servicios  y que me permita ver paso a paso en las decisiones que hace el agente, y como implementa las tools del mcp de tal manera que sea visual todo lo que hace el agente y el mcp y el rag."
@@ -32,3 +33,4 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - L4: Implemented T1-T5 by one Sonnet writer. Deviations: extra files `ui/fabrica.py` (real session factory, swapped by fakes in tests) and `ui/servicios.py` (sidebar data); sidebar also offers RAG real/demo (demo = `escenarios.rag_demo`); config uses stdlib `tomllib` + `os.environ` (no pydantic-settings), secrets still read by `llm.py` via python-dotenv; core hooks are `al_actualizar` in `iniciar`/`reanudar` and `envolver_mcp` in `agente_con_mcp`/`nuevo_agente`; streamlit pinned `>=1.68` (`st.iframe`, `st.components.v1.html` is deprecated).
 - L5 (user, 2026-12-14): "En lugar de usar make podriamos agregar un Taskfile que se encargue de eso?" Makefile replaced by Taskfile.yml (inline).
 - L6 (user, 2026-12-14): "si, avanza con el openapi.yaml y /docs". RED: 3 tests failed (404, missing openapi.yaml). GREEN: 14/14 Go tests with Postgres; spec valid with openapi-spec-validator.
+- L7 (user, 2026-12-14): "algo e la interrfaz que no me gusta es la muestra del grafo [screenshot: blank area, only the Mermaid code expander] se podra mejorar eso?" Cause: Mermaid loaded from CDN inside st.iframe, and `<p>__start__</p>` labels inside `<pre>` parsed as HTML. Fix: DOT from get_graph() rendered by bundled st.graphviz_chart; visited green, last orange, traversed edges numbered by step; Mermaid code kept in expander.
