@@ -12,7 +12,9 @@ import sys
 from functools import cache
 from pathlib import Path
 
-RAIZ_RAG = Path(__file__).resolve().parents[3] / "03_semana" / "rag-tiendasur"
+from .config import RAIZ, cargar_config
+
+RAIZ_RAG = (RAIZ / cargar_config().rag_ruta).resolve()  # config.toml [rag] ruta
 RUTA_CHROMA = RAIZ_RAG / "chroma_db"  # ruta ABSOLUTA: la de config.toml es relativa a esa carpeta
 MAX_CARACTERES = 600                  # fragmentos acotados, nunca documentos enteros
 

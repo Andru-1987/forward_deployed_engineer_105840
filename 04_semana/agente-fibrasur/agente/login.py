@@ -3,11 +3,11 @@
 Vive en la capa de la APLICACIÓN (el agente), no en el MCP ni en el LLM: simula el SSO.
 Los secretos de abajo son SOLO de demostración (coinciden con migrations/001_init.sql).
 """
-import os
-
 import httpx
 
-API_URL = os.getenv("API_URL", "http://localhost:8080")
+from .config import cargar_config
+
+API_URL = cargar_config().api_url  # config.toml; la variable de entorno API_URL lo pisa
 
 
 def obtener_token(rol: str, api_url: str = API_URL) -> str:

@@ -1,0 +1,18 @@
+# Parámetros del agente (NO secretos). Cambiar un valor = editar este archivo, no el código.
+# Las variables de entorno API_URL y AGENTE_MAX_PASOS, si existen, pisan estos valores.
+# Los secretos (GROQ_API_KEY, COHERE_API_KEY) viven en .env (ver .env.example), nunca acá.
+
+api_url = "http://localhost:8080"   # API legacy Go (docker compose up -d --build)
+
+[mcp]
+transporte = "stdio"                # "stdio" (la UI lanza el servidor MCP) o "http" (servidor ya levantado)
+url = "http://127.0.0.1:8000/mcp"   # solo para transporte http
+
+[agente]
+max_pasos = 6                       # freno de bucles del grafo
+
+[llm]
+modelo = "openai/gpt-oss-120b"      # modelo de Groq para el decisor con LLM
+
+[rag]
+ruta = "../../03_semana/rag-tiendasur"   # relativa a esta carpeta: el RAG de la Semana 3
