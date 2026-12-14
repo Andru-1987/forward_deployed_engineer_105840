@@ -38,6 +38,18 @@ class Registro:
     def detalle(self, tipo: str, ms: float, **datos) -> None:
         self._detalle.append({"tipo": tipo, "ms": ms, **datos})
 
+    def uso(self, proveedor: str, modelo: str, tokens_entrada: int, tokens_salida: int = 0) -> None:
+        """Tokens de UNA llamada a un modelo ("groq" decide, "cohere" embebe): queda en el nodo en curso."""
+        self.detalle("tokens", 0.0, proveedor=proveedor, modelo=modelo, tokens_entrada=tokens_entrada,
+                     tokens_salida=tokens_salida)
+
+    def eventos_del_turno(self) -> list[Evento]:
+        """Los eventos desde la última pregunta (incluye lo que pasó después de una aprobación)."""
+        for i in range(len(self.eventos) - 1, -1, -1):
+            if self.eventos[i].tipo == "pregunta":
+                return self.eventos[i:]
+        return list(self.eventos)
+
     def empezar_turno(self, pregunta: str) -> None:
         self._detalle.clear()
         self.eventos.append(Evento("usuario", "pregunta", {"texto": pregunta}, 0.0))

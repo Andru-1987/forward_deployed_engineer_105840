@@ -4,6 +4,7 @@ Es la ÚNICA parte de la UI que conoce las piezas reales (login, MCP, Groq, RAG)
 reemplazan `crear_sesion` por una versión con fakes: así no hace falta Docker, red ni claves.
 """
 from dataclasses import dataclass
+from functools import partial
 
 from agente.app import Agente, agente_con_mcp, decisor_llm_para
 from agente.config import Config
@@ -37,9 +38,12 @@ async def crear_sesion(usuario: str, decisor: str, transporte: str, rag: str, cf
     rol = rol_de(usuario)  # usuario desconocido -> PermissionError
     registro = Registro()
     mcp = await herramientas_para(usuario, transporte, cfg.mcp_url, renovar_token=lambda: obtener_token(rol))
-    decidir = decisor_llm_para(mcp, con_traza_llm(llm_groq(cfg.llm_modelo), registro)) if decisor == "llm" else None
-    if rag == "real":
-        buscar = buscar_documentos_con_traza
+    decidir = None
+    if decisor == "llm":  # cada llamada a Groq informa sus tokens al registro (ver ui/uso.py)
+        llm = llm_groq(cfg.llm_modelo, al_usar=lambda u: registro.uso("groq", **u))
+        decidir = decisor_llm_para(mcp, con_traza_llm(llm, registro))
+    if rag == "real":  # cada embed de la consulta en Cohere informa sus tokens al registro
+        buscar = partial(buscar_documentos_con_traza, al_usar=lambda u: registro.uso("cohere", **u))
     else:
         from escenarios import rag_demo  # raíz del proyecto: el RAG simulado de la clase
 

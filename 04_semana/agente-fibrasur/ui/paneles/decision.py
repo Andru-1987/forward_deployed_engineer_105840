@@ -5,6 +5,8 @@ La tarjeta de aprobación solo MANDA "aprobar" o "rechazar": quién puede escrib
 """
 import streamlit as st
 
+from ui import uso
+
 from . import mcp, rag
 
 
@@ -56,7 +58,9 @@ def linea_tiempo(eventos) -> None:
             paso = 0
             continue
         paso += 1
-        with st.expander(f"{paso}. {e.nodo} · {e.ms:.0f} ms", expanded=(i == len(eventos) - 1)):
+        tokens = uso.tokens_del_evento(e)
+        titulo = f"{paso}. {e.nodo} · {e.ms:.0f} ms" + (f" · {tokens} tokens" if tokens else "")
+        with st.expander(titulo, expanded=(i == len(eventos) - 1)):
             RENDERERS[e.tipo](e, i)
 
 

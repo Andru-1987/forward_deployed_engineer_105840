@@ -11,11 +11,13 @@ Requisitos (una sola vez), o simplemente `task rag`:
     uv run --group rag python -m agente.tools_rag --verificar        # sale con 0 si está listo
 """
 import argparse
+import copy
 import importlib
 import importlib.util
 import sys
 from dataclasses import dataclass
 from functools import cache
+from typing import Callable
 from pathlib import Path
 
 from .config import RAIZ, cargar_config
@@ -45,8 +47,24 @@ def _recursos(api_key: str):
     return col, _modulo_rag("embeddings").CohereEmbedder(api_key=api_key)
 
 
-def buscar_documentos_con_traza(consulta: str, usuario: str, k: int = 4) -> tuple[list[dict], object]:
-    """Lo mismo que `buscar_documentos`, y además la `Traza` del RAG (vectorial, léxica, RRF, filtro por rol)."""
+class _ClienteMedido:
+    """Envuelve el cliente de Cohere del embedder de la Semana 3 (sin tocarla): después de cada `embed`
+    informa los tokens que facturó Cohere (`meta.billed_units.input_tokens`)."""
+
+    def __init__(self, cliente, al_usar: Callable[[dict], None]):
+        self._cliente, self._al_usar = cliente, al_usar
+
+    def embed(self, **kwargs):
+        r = self._cliente.embed(**kwargs)
+        unidades = getattr(getattr(r, "meta", None), "billed_units", None)
+        self._al_usar({"modelo": kwargs.get("model", ""), "tokens_entrada": int(getattr(unidades, "input_tokens", None) or 0)})
+        return r
+
+
+def buscar_documentos_con_traza(consulta: str, usuario: str, k: int = 4,
+                                al_usar: Callable[[dict], None] | None = None) -> tuple[list[dict], object]:
+    """Lo mismo que `buscar_documentos`, y además la `Traza` del RAG (vectorial, léxica, RRF, filtro por rol).
+    `al_usar` (opcional): recibe `{"modelo", "tokens_entrada"}` por cada llamada a Cohere."""
     if not RUTA_CHROMA.exists():
         raise RuntimeError(f"No existe la colección del RAG en {RUTA_CHROMA}. {COMO_INGESTAR}")
     api_key = _modulo_rag("config").Secretos().cohere_api_key.get_secret_value()  # se lee al llamar, no al importar
@@ -54,6 +72,9 @@ def buscar_documentos_con_traza(consulta: str, usuario: str, k: int = 4) -> tupl
         raise RuntimeError(f"COHERE_API_KEY vacía: el RAG la necesita para embeber la consulta. "
                            f"Configurala en {RAIZ_RAG / '.env'} o en el entorno.")
     col, embedder = _recursos(api_key)
+    if al_usar is not None:  # una copia: el embedder cacheado (compartido) queda sin tocar
+        embedder = copy.copy(embedder)
+        embedder.cliente = _ClienteMedido(embedder.cliente, al_usar)
     traza = _modulo_rag("recuperacion").buscar(consulta, usuario, k, col, embedder, modo="hibrida")  # PermissionError si no hay rol
     fragmentos = [
         {"fragmento_id": r.fragmento_id, "documento": r.documento, "seccion": r.seccion,

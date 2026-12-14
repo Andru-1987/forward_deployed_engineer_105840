@@ -15,6 +15,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - S10 (approved plan, tests): `runner.py` and `traza.py` tested with existing fakes; UI tested with `streamlit.testing.AppTest` (timeline and approval card appear). README section on how to run and use the UI.
 - S11 (user, verbatim): "una consulta adicional sobre mi @agente-fibrasur/api-legacy-go/ esta tiene su documetacion, similar a lo que tiene fastapi? /docs ? si no existe se lo podriamos crear?" Chosen: hand-written `openapi.yaml` embedded with `//go:embed`, `GET /docs` (Swagger UI from CDN) and `GET /openapi.yaml`, public (no token), no new Go deps; a test fails if a route is undocumented.
 - S12 (user, verbatim): "cuando quiero hacer preguntas sobre el rag, se puede hacer algo para que cuando se levante la ui verifique que el rag y su base de datos ya este funcional para usar la inferencia de la semana 03? sea el caso de que tengamos que levantarlo podamos usar el taskfile para que lo haga por nosotros?"
+- S13 (user, verbatim): "colocar en el lado de la interfaz grafica la cantidad d etokens usado para cada respuesta y cada solucion, con el objeto de ir trackeando la cantidad de llamadas y tokens usado por cada usuario." Storage (user choice): "guardalo en el archivo local uso.jsonl" -> `agente-fibrasur/datos/uso.jsonl`, git-ignored, one line per final answer.
 
 ## Tasks
 - [x] T1 (S2,S7) config.toml + .env.example + settings loader, env vars still win — delegated (sonnet, user request) — commit: 38d051a
@@ -27,6 +28,7 @@ Delivery: ask-on-risk. Test runner: `uv run pytest` inside `04_semana/agente-fib
 - [x] T7 (S11) API Go docs: openapi.yaml + GET /docs + GET /openapi.yaml, docs_test.go — inline — commit: see git log (feat(api): add OpenAPI spec and Swagger UI)
 - [x] T8 (S5) Graph tab: Graphviz (st.graphviz_chart, offline) with numbered path instead of Mermaid via CDN iframe — inline — commit: see git log (fix(ui): ...)
 - [x] T9 (S12) RAG readiness check (tools_rag.verificar_rag + --verificar CLI), sidebar section with `task rag` hint and demo default, Taskfile rag/rag:ingesta/rag:verificar/todo — inline — commit: see git log (feat(ui): ...)
+- [x] T10 (S13) Token/call tracking: Groq `usage` and Cohere `billed_units` via optional `al_usar` callbacks, per-answer caption, per-step tokens, per-user totals in sidebar, `datos/uso.jsonl` — inline — commit: see git log (feat(ui): track tokens ...)
 
 ## Log
 - L1 (user, original 2026-12-14): "ME gustaria que hagas un plan en el @agente-fibrasur/  de crear usando streamlit  en un dir nuevo dentro de agente-fibrasur de como seria la parte visual de este agente y como se usaria, ademas de donde deberia estar el config para poder levantar todos estos servicios  y que me permita ver paso a paso en las decisiones que hace el agente, y como implementa las tools del mcp de tal manera que sea visual todo lo que hace el agente y el mcp y el rag."

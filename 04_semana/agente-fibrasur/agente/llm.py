@@ -29,7 +29,10 @@ def _clave_groq(api_key: str | None) -> str:
     return clave
 
 
-def llm_groq(modelo: str = MODELO, api_key: str | None = None, temperatura: float = 0.0) -> Llm:
+def llm_groq(modelo: str = MODELO, api_key: str | None = None, temperatura: float = 0.0,
+             al_usar: Callable[[dict], None] | None = None) -> Llm:
+    """`al_usar` (opcional): recibe `{"modelo", "tokens_entrada", "tokens_salida"}` después de cada llamada
+    (la UI lo usa para contar tokens por respuesta y por usuario). Sin él, nada cambia."""
     from groq import Groq  # import perezoso: sin Groq instalado el resto del agente funciona igual
 
     cliente = Groq(api_key=_clave_groq(api_key))
@@ -39,6 +42,8 @@ def llm_groq(modelo: str = MODELO, api_key: str | None = None, temperatura: floa
             model=modelo, messages=mensajes, temperature=temperatura,
             response_format={"type": "json_object"},  # modo JSON: igual se valida con Pydantic después
         )
+        if al_usar is not None and r.usage is not None:
+            al_usar({"modelo": modelo, "tokens_entrada": r.usage.prompt_tokens, "tokens_salida": r.usage.completion_tokens})
         return r.choices[0].message.content or ""
 
     return llamar

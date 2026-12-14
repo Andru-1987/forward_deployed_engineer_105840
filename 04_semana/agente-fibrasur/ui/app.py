@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # raíz del pro
 import streamlit as st  # noqa: E402
 
 from agente.config import cargar_config  # noqa: E402
-from ui import fabrica, servicios  # noqa: E402
+from ui import fabrica, servicios, uso  # noqa: E402
 from ui.paneles import chat, decision, grafo, mcp  # noqa: E402
 from ui.runner import crear_bucle, ejecutar, estado_de, iniciar_con_traza, reanudar_con_traza  # noqa: E402
 
@@ -49,6 +49,13 @@ def barra_lateral(cfg) -> tuple[str, str, str, str]:
         for c in chequeos_rag:
             st.markdown(f"{'OK' if c.ok else 'NO'} · **{c.nombre}**")
             st.caption(c.detalle)
+        st.subheader("Uso por usuario")
+        totales = uso.totales_por_usuario(uso.RUTA_USO)
+        if totales:
+            st.dataframe([{"usuario": u, **t} for u, t in sorted(totales.items())], hide_index=True)
+            st.caption(f"Acumulado en {uso.RUTA_USO.name} (una línea por respuesta).")
+        else:
+            st.caption("Todavía no hay respuestas registradas.")
     return usuario, decisor, transporte, rag
 
 
@@ -66,11 +73,17 @@ def asegurar_sesion(cfg, clave: tuple):
     return st.session_state.sesion
 
 
-def aplicar(r: dict) -> None:
-    """Resultado de iniciar/reanudar: o el grafo quedó pausado (tarjeta de aprobación) o hay respuesta final."""
+def aplicar(r: dict, sesion, clave: tuple) -> None:
+    """Resultado de iniciar/reanudar: o el grafo quedó pausado (tarjeta de aprobación) o hay respuesta final.
+    Con la respuesta final se suman los tokens y llamadas del turno y se guardan en datos/uso.jsonl."""
     st.session_state.pendiente = r["interrupcion"] if r["pausado"] else None
     if not r["pausado"]:
-        st.session_state.mensajes.append({"rol": "agente", "contenido": r["respuesta"]})
+        eventos = sesion.registro.eventos_del_turno()
+        resumen = uso.resumen_turno(eventos)
+        st.session_state.mensajes.append({"rol": "agente", "contenido": r["respuesta"], "uso": resumen})
+        usuario, decisor, _transporte, rag, _nueva = clave
+        pregunta = eventos[0].datos.get("texto", "") if eventos else ""
+        uso.registrar(usuario, sesion.thread_id, pregunta, resumen, decisor=decisor, rag=rag, ruta=uso.RUTA_USO)
 
 
 def main() -> None:
@@ -122,7 +135,7 @@ def main() -> None:
                     r = ejecutar(bucle(), iniciar_con_traza(sesion.agente, sesion.registro, sesion.thread_id, tarea[1]))
                 else:
                     r = ejecutar(bucle(), reanudar_con_traza(sesion.agente, sesion.registro, sesion.thread_id, tarea[1]))
-            aplicar(r)
+            aplicar(r, sesion, clave)
         except Exception as e:  # API caída, sin clave de Groq, usuario sin rol...: se muestra, no se rompe la app
             st.session_state.error = f"{type(e).__name__}: {e}"
         st.session_state.decision_humana = None

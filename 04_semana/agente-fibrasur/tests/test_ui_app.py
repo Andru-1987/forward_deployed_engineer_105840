@@ -58,6 +58,16 @@ def conexion(monkeypatch):
     return con
 
 
+@pytest.fixture(autouse=True)
+def uso_en_tmp(monkeypatch, tmp_path):
+    """Los tests nunca escriben el datos/uso.jsonl real."""
+    from ui import uso
+
+    ruta = tmp_path / "uso.jsonl"
+    monkeypatch.setattr(uso, "RUTA_USO", ruta)
+    return ruta
+
+
 RAG_LISTO = [Chequeo("Dependencias del RAG", True, "ok"), Chequeo("Colección Chroma", True, "42 fragmentos"),
              Chequeo("COHERE_API_KEY", True, "presente")]
 RAG_SIN_INGESTA = [RAG_LISTO[0], Chequeo("Colección Chroma", False, "no existe chroma_db: corré `task rag`"), RAG_LISTO[2]]
@@ -190,3 +200,26 @@ def test_rag_sin_ingesta_avisa_task_rag_y_arranca_en_demo(monkeypatch, conexion)
     assert not at.exception
     assert _radio_rag(at).value == "demo"
     assert any("task rag" in w.value for w in at.sidebar.warning)
+
+
+def test_cada_respuesta_muestra_su_uso_y_se_guarda_por_usuario(conexion, uso_en_tmp):
+    import json
+
+    at = _app()
+    assert any("Todavía no hay respuestas registradas" in c.value for c in at.sidebar.caption)
+    at.chat_input[0].set_value("¿Qué tickets tiene el cliente 2?").run()
+    assert not at.exception
+    assert any("MCP: 1 llamada" in c.value for c in at.main.caption)  # debajo de la respuesta
+    lineas = [json.loads(l) for l in uso_en_tmp.read_text(encoding="utf-8").splitlines()]
+    assert len(lineas) == 1 and lineas[0]["usuario"] == "ana.soporte" and lineas[0]["llamadas_mcp"] == 1
+    tabla = next(d for d in at.sidebar.dataframe).value.to_dict("records")
+    assert tabla[0]["usuario"] == "ana.soporte" and tabla[0]["respuestas"] == 1
+
+
+def test_la_pausa_no_registra_uso_hasta_la_respuesta_final(conexion, uso_en_tmp):
+    at = _app()
+    at.chat_input[0].set_value(CREAR).run()
+    assert not uso_en_tmp.exists()  # pausado esperando aprobación: todavía no hay respuesta
+    at.button(key="btn_rechazar").click().run()
+    assert not at.exception
+    assert len(uso_en_tmp.read_text(encoding="utf-8").splitlines()) == 1
