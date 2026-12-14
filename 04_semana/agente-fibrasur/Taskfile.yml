@@ -1,0 +1,18 @@
+# Atajos del proyecto (https://taskfile.dev). Listar tareas: task --list
+version: '3'
+
+tasks:
+  up:
+    desc: Postgres + API Go (puertos 5433 y 8080)
+    cmds:
+      - docker compose up -d --build
+
+  ui:
+    desc: La UI de Streamlit (lanza el servidor MCP por stdio); necesita `task up` antes
+    cmds:
+      - uv run --group ui streamlit run ui/app.py
+
+  down:
+    desc: Apaga Postgres y la API
+    cmds:
+      - docker compose down

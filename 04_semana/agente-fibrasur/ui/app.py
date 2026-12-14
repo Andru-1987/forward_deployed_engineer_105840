@@ -1,7 +1,7 @@
 """UI del agente FibraSur: chat a la izquierda y, a la derecha, cada paso que da el agente (decisión, RAG, MCP,
 aprobación humana).
 
-    uv run --group ui streamlit run ui/app.py        # o: make ui
+    uv run --group ui streamlit run ui/app.py        # o: task ui
 
 Streamlit re-ejecuta este script en cada clic. Por eso el agente (con su MemorySaver) vive en
 `st.session_state` y todo lo async corre en UN event loop de fondo (`st.cache_resource`).

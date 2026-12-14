@@ -533,10 +533,12 @@ Fragmento real del 7b (el número de ticket cambia en cada corrida):
 **Objetivo:** ver, paso a paso, qué decide el agente, qué lee del RAG y qué tools del MCP usa; y aprobar o rechazar las escrituras con un botón.
 
 ```bash
-make up    # Postgres + API Go (equivale a docker compose up -d --build)
-make ui    # uv run --group ui streamlit run ui/app.py  -> http://localhost:8501
-make down  # apagar
+task up    # Postgres + API Go (equivale a docker compose up -d --build)
+task ui    # uv run --group ui streamlit run ui/app.py  -> http://localhost:8501
+task down  # apagar
 ```
+
+Los atajos usan [Task](https://taskfile.dev) (`Taskfile.yml`). Sin Task instalado, corré los comandos de los comentarios.
 
 **Cómo se usa:**
 
@@ -671,7 +673,7 @@ Límites de diseño, a propósito:
 | `escenarios.py` | Los 7 escenarios con traza (+ RAG DEMO) |
 | `agente/config.py` / `config.toml` / `.env.example` | Parámetros versionados (la variable de entorno gana) y plantilla de secretos |
 | `ui/` | La UI de Streamlit: `app.py`, `traza.py` (eventos y wrappers), `runner.py` (corre el grafo con traza), `fabrica.py`, `servicios.py`, `paneles/` |
-| `Makefile` | `make up`, `make ui`, `make down` |
+| `Taskfile.yml` | `task up`, `task ui`, `task down` |
 | `tests/` | 153 tests Python: 151 pasan, 2 se saltean sin el grupo `rag` / RAG real (unitarios con fakes + integración con la API real) |
 
 ## 11. Glosario
