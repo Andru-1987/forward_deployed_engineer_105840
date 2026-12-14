@@ -199,6 +199,13 @@ curl -s localhost:8080/reglas -H "Authorization: Bearer $RRHH" | jq '.reglas'
 ]
 ```
 
+La documentación de la API, al estilo del `/docs` de FastAPI (sin token):
+
+- **http://localhost:8080/docs**: Swagger UI. **Authorize** → `oauth2` con `fibrasur-soporte` / `soporte-secret` (*Client credentials location: Request body*), y se prueban los endpoints desde el navegador. Swagger UI se carga desde un CDN: hace falta internet.
+- **http://localhost:8080/openapi.yaml**: la especificación OpenAPI 3.
+
+A diferencia de FastAPI, `net/http` no genera la especificación desde el código: `openapi.yaml` se escribe a mano y se embebe en el binario con `//go:embed` (`docs.go`). Para que no quede desactualizada, `docs_test.go` falla si una ruta de `handlers.go` no está documentada. Documentar una API legacy que no trae docs es trabajo típico de un FDE.
+
 **Verificación:** ¿qué ve el agente si un usuario de rrhh pide listar tickets? → Un 403 `E-103`. Ningún prompt ni aprobación cambia eso: lo decide la API.
 
 **Se rompe a propósito:** firmá un token vencido con el secreto de demo y probalo.
@@ -528,6 +535,41 @@ Fragmento real del 7b (el número de ticket cambia en cada corrida):
 
 **Verificación:** ¿la base queda sucia después de los escenarios? → No. Cada escenario borra los tickets que creó (con un cliente admin directo, no con el agente). Al terminar, `GET /tickets` devuelve solo los tickets 1, 2 y 3, en versión 1.
 
+### Extra — La UI visual (Streamlit)
+
+**Objetivo:** ver, paso a paso, qué decide el agente, qué lee del RAG y qué tools del MCP usa; y aprobar o rechazar las escrituras con un botón.
+
+```bash
+task up             # Postgres + API Go (equivale a docker compose up -d --build)
+task rag            # RAG real de la Semana 3: uv sync --all-groups + ingesta con Cohere (si ya está listo, no re-ingesta)
+task ui             # uv run --group ui --group rag streamlit run ui/app.py  -> http://localhost:8501
+task todo           # up + rag + ui en un paso (si el RAG falla, la UI arranca igual con el RAG demo)
+task rag:verificar  # ¿está listo el RAG real? (uv run --group rag python -m agente.tools_rag --verificar)
+task down           # apagar
+```
+
+**¿El RAG real está listo?** La UI lo verifica al arrancar, en la barra lateral (sección *RAG (Semana 3)*): dependencias del grupo `rag`, colección Chroma con fragmentos y `COHERE_API_KEY` presente. Si algo falta, avisa que corras `task rag` y arranca con el RAG `demo`. El chequeo no llama a Cohere (no gasta) ni muestra el valor de la clave. `task rag` usa el **mismo** chequeo para no volver a ingestar si la colección ya tiene fragmentos; la ingesta corre en el proyecto de la Semana 3 y lee su `COHERE_API_KEY` de `03_semana/rag-tiendasur/.env` (o del entorno).
+
+Los atajos usan [Task](https://taskfile.dev) (`Taskfile.yml`). Sin Task instalado, corré los comandos de los comentarios.
+
+**Cómo se usa:**
+
+1. En la barra lateral elegí el **usuario** (su rol filtra el RAG y define el token), el **decisor** (`Reglas` o `LLM (Groq)`, este necesita `GROQ_API_KEY`), el **transporte MCP** y el **RAG** (`real` si ingestaste la Semana 3; si no, `demo`). Abajo ves el estado de los servicios.
+2. Escribí una consulta, por ejemplo `¿Qué tickets tiene el cliente 2?` o `Creá un ticket para el cliente 2 con prioridad alta: Router reinicia solo`.
+3. A la derecha, **Paso a paso** muestra un desplegable por nodo del grafo, con su duración: `decidir` (camino, motivo y la salida cruda del LLM), `rag` (rol que filtró, fragmentos y ranking vectorial / BM25 / RRF), `mcp_leer` y `mcp_escribir` (tool, argumentos, respuesta o error traducido) y `pedir_aprobacion`.
+4. Si el grafo pausó en `interrupt`, aparece una tarjeta con el resumen y los botones **Aprobar** / **Rechazar**. Los botones solo mandan `"aprobar"` o `"rechazar"`: las reglas de seguridad (`tools_lectura`, `APROBAR`, el cerrojo por conversación) siguen viviendo en el grafo, no en la pantalla.
+5. Las otras pestañas: **Grafo** (Graphviz nativo de Streamlit, sin CDN: nodos recorridos en verde, el último en naranja, flechas numeradas con el orden de los pasos), **Catálogo MCP** (`tools/list` con su `readOnlyHint`) y **Estado** (el `EstadoAgente` completo).
+6. **Tokens y llamadas:** debajo de cada respuesta del chat aparece su consumo (por ejemplo `338 tokens · LLM: 2 llamadas (300 entrada / 30 salida) · Embeddings: 1 llamada (8) · MCP: 1 llamada`), y cada paso del *Paso a paso* muestra los tokens que gastó. Los tokens del LLM salen del `usage` que devuelve Groq; los de embeddings, del `billed_units` que devuelve Cohere al embeber la consulta (RAG real). El MCP no usa tokens: se cuentan sus llamadas. Con el decisor por reglas y el RAG demo, los tokens son 0.
+7. **Uso por usuario:** cada respuesta final (no mientras espera una aprobación) agrega una línea a `datos/uso.jsonl` (ignorado por git) con usuario, fecha, pregunta, decisor, RAG, tokens y llamadas. La barra lateral muestra los totales por usuario leyendo ese archivo, así que sobreviven a recargas y reinicios. Para empezar de cero, borrá el archivo.
+
+**Dónde está la configuración:** `config.toml` (versionado, sin secretos: `api_url`, `[mcp]`, `[agente] max_pasos`, `[llm] modelo`, `[rag] ruta`) y `.env` (ignorado por git: `GROQ_API_KEY`, `COHERE_API_KEY`; copiá `.env.example`). Las variables de entorno `API_URL` y `AGENTE_MAX_PASOS`, si existen, pisan al `config.toml`. `docker-compose.yml` sigue levantando solo `db` + `api`: el servidor MCP no es un servicio, la UI lo lanza por stdio.
+
+**Cómo funciona por dentro:** `ui/traza.py` envuelve las funciones que el grafo ya recibe por inyección (`buscar_docs`, `llamar_mcp`, el LLM) y convierte cada actualización de `grafo.astream(stream_mode="updates")` en un evento. `ui/runner.py` corre `iniciar` / `reanudar` con esa traza, en un único event loop de fondo (`st.cache_resource`), y el `Agente` con su `MemorySaver` vive en `st.session_state` para que la pausa sobreviva a los reruns de Streamlit.
+
+**Tests de la UI:** `tests/test_ui_app.py` usa `streamlit.testing.v1.AppTest` con un MCP y un RAG falsos (sin Docker, sin red, sin claves); se salta si no instalaste el grupo `ui` (`uv sync --group ui`; para correrlos: `uv run --group ui pytest`).
+
+**Verificación:** ¿qué pasa si hacés doble clic en Aprobar? → Al primer clic los botones se deshabilitan, y aunque llegaran dos `"aprobar"`, el cerrojo por `thread_id` del agente hace que solo uno encuentre el grafo pausado: la escritura ocurre una sola vez.
+
 ---
 
 ## 4. stdio vs streamable HTTP
@@ -632,7 +674,7 @@ Límites de diseño, a propósito:
 | Ruta | Qué hay |
 |---|---|
 | `docker-compose.yml` | Postgres (5433) + API (8080). Secretos de demo |
-| `api-legacy-go/` | API Go: `handlers.go` (CRUD), `auth.go` (OAuth2/JWT), `reglas.go` (`/reglas`), `migrations/001_init.sql` (esquema + seed), `api_test.go` |
+| `api-legacy-go/` | API Go: `handlers.go` (CRUD), `auth.go` (OAuth2/JWT), `reglas.go` (`/reglas`), `docs.go` + `openapi.yaml` (`/docs`, `/openapi.yaml`), `migrations/001_init.sql` (esquema + seed), `api_test.go` |
 | `mcp_server/api.py` | Cliente HTTP de la API + normalización de rarezas + traducción de errores |
 | `mcp_server/server.py` | Servidor `MCPServer` (SDK `mcp` 2.x): 5 tools + resource `reglas://api`, `--transport stdio\|http` |
 | `agente/cliente_mcp_crudo.py` | Cliente MCP a mano (paso 2 y 3) |
@@ -643,6 +685,9 @@ Límites de diseño, a propósito:
 | `agente/tools_rag.py` / `usuarios.py` / `login.py` | RAG de la Semana 3 por import, usuario → rol, login OAuth2 |
 | `agente/apoyo_demo.py` | Solo demo/tests: admin, token vencido, servidor HTTP efímero |
 | `escenarios.py` | Los 7 escenarios con traza (+ RAG DEMO) |
+| `agente/config.py` / `config.toml` / `.env.example` | Parámetros versionados (la variable de entorno gana) y plantilla de secretos |
+| `ui/` | La UI de Streamlit: `app.py`, `traza.py` (eventos y wrappers), `runner.py` (corre el grafo con traza), `fabrica.py`, `servicios.py`, `paneles/` |
+| `Taskfile.yml` | `task up`, `task ui`, `task down` |
 | `tests/` | 153 tests Python: 151 pasan, 2 se saltean sin el grupo `rag` / RAG real (unitarios con fakes + integración con la API real) |
 
 ## 11. Glosario

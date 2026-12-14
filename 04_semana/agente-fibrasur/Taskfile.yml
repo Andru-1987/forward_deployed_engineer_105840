@@ -1,0 +1,50 @@
+# Atajos del proyecto (https://taskfile.dev). Listar tareas: task --list
+version: '3'
+
+vars:
+  RAG_DIR: ../../03_semana/rag-tiendasur   # el RAG de la Semana 3 (config.toml [rag] ruta)
+
+tasks:
+  up:
+    desc: Postgres + API Go (puertos 5433 y 8080)
+    cmds:
+      - docker compose up -d --build
+
+  rag:
+    desc: Deja listo el RAG real de la Semana 3 (dependencias + ingesta con Cohere); no hace nada si ya está listo
+    cmds:
+      - uv sync --all-groups
+      - task: rag:ingesta
+      - uv run --group rag python -m agente.tools_rag --verificar
+
+  rag:ingesta:
+    desc: Ingesta los documentos de la Semana 3 en Chroma (usa COHERE_API_KEY del .env de la Semana 3)
+    dir: '{{.RAG_DIR}}'
+    status:
+      # Si la colección ya existe y tiene fragmentos, no se vuelve a ingestar (no gasta Cohere).
+      - cd {{.TASKFILE_DIR}} && uv run --group rag python -m agente.tools_rag --verificar > /dev/null
+    cmds:
+      - uv run python -m rag.ingesta
+
+  rag:verificar:
+    desc: Muestra si el RAG real está listo (lo mismo que la barra lateral de la UI)
+    cmds:
+      - uv run --group rag python -m agente.tools_rag --verificar
+
+  ui:
+    desc: La UI de Streamlit (lanza el servidor MCP por stdio); necesita `task up` antes y, para el RAG real, `task rag`
+    cmds:
+      - uv run --group ui --group rag streamlit run ui/app.py
+
+  todo:
+    desc: Levanta todo y abre la UI (API, RAG si se puede, UI). Si el RAG falla, la UI arranca igual con el RAG demo
+    cmds:
+      - task: up
+      - task: rag
+        ignore_error: true
+      - task: ui
+
+  down:
+    desc: Apaga Postgres y la API
+    cmds:
+      - docker compose down

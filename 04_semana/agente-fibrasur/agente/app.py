@@ -49,9 +49,13 @@ def decisor_llm_para(mcp: HerramientasMCP, llm):
 
 
 def agente_con_mcp(usuario: str, mcp: HerramientasMCP, buscar_docs=None, decidir=None,
-                   max_pasos: int = MAX_PASOS) -> Agente:
-    """Arma el grafo con un cliente MCP ya conectado. `decidir`: por defecto, el router por reglas."""
-    grafo = construir_grafo(buscar_docs or buscar_docs_por_defecto, llamar_mcp=mcp.llamar_tool,
+                   max_pasos: int = MAX_PASOS, envolver_mcp=None) -> Agente:
+    """Arma el grafo con un cliente MCP ya conectado. `decidir`: por defecto, el router por reglas.
+
+    `envolver_mcp` (opcional): función `llamar_tool -> llamar_tool` para observar cada llamada al MCP
+    (la UI la usa para dibujar la traza). Las listas de lectura/escritura siguen saliendo de `mcp`."""
+    llamar_mcp = envolver_mcp(mcp.llamar_tool) if envolver_mcp else mcp.llamar_tool
+    grafo = construir_grafo(buscar_docs or buscar_docs_por_defecto, llamar_mcp=llamar_mcp,
                             decidir=decidir or decidir_por_reglas, max_pasos=max_pasos,
                             checkpointer=MemorySaver(), tools_lectura=mcp.tools_lectura,
                             tools_escritura=mcp.tools_escritura)
@@ -59,14 +63,14 @@ def agente_con_mcp(usuario: str, mcp: HerramientasMCP, buscar_docs=None, decidir
 
 
 async def nuevo_agente(usuario: str, transporte: str = "stdio", url: str | None = None, buscar_docs=None,
-                       decidir=None, llm=None, max_pasos: int = MAX_PASOS) -> Agente:
+                       decidir=None, llm=None, max_pasos: int = MAX_PASOS, envolver_mcp=None) -> Agente:
     """`decidir` (estado -> Decision) o `llm` (mensajes -> texto). Sin ninguno: router por reglas."""
     rol = rol_de(usuario)  # usuario desconocido -> PermissionError: sin rol no hay agente
     # Si el token vence (E-108), el cliente MCP vuelve a hacer login UNA vez con este callable.
     mcp = await herramientas_para(usuario, transporte, url, renovar_token=lambda: obtener_token(rol))
     if decidir is None and llm is not None:
         decidir = decisor_llm_para(mcp, llm)
-    return agente_con_mcp(usuario, mcp, buscar_docs, decidir, max_pasos)
+    return agente_con_mcp(usuario, mcp, buscar_docs, decidir, max_pasos, envolver_mcp)
 
 
 def _config(thread_id: str) -> dict:
@@ -87,18 +91,28 @@ async def _resultado(agente: Agente, thread_id: str) -> dict:
     }
 
 
-async def iniciar(agente: Agente, thread_id: str, consulta: str) -> dict:
+async def _correr(agente: Agente, entrada, thread_id: str, al_actualizar=None) -> None:
+    """Corre el grafo. Con `al_actualizar` (opcional) llama a esa función con la actualización de CADA nodo
+    (`astream(stream_mode="updates")`): así la UI muestra paso a paso lo que hizo el grafo."""
+    if al_actualizar is None:
+        await agente.grafo.ainvoke(entrada, _config(thread_id))
+        return
+    async for actualizacion in agente.grafo.astream(entrada, _config(thread_id), stream_mode="updates"):
+        al_actualizar(actualizacion)
+
+
+async def iniciar(agente: Agente, thread_id: str, consulta: str, al_actualizar=None) -> dict:
     async with agente.cerrojo(thread_id):
-        await agente.grafo.ainvoke(estado_inicial(consulta, agente.usuario), _config(thread_id))
+        await _correr(agente, estado_inicial(consulta, agente.usuario), thread_id, al_actualizar)
         return await _resultado(agente, thread_id)
 
 
-async def reanudar(agente: Agente, thread_id: str, decision) -> dict:
+async def reanudar(agente: Agente, thread_id: str, decision, al_actualizar=None) -> dict:
     """`decision` es lo que contestó el humano: SOLO "aprobar" ejecuta; cualquier otra cosa, no."""
     async with agente.cerrojo(thread_id):  # chequear "¿pausado?" y reanudar es UNA sola operación
         antes = await _resultado(agente, thread_id)
         if not antes["pausado"]:  # thread equivocado o ya resuelto: no hay nada que aprobar
             return dict(antes, respuesta=f"No hay ninguna operación esperando aprobación en la conversación "
                                          f"'{thread_id}'. No se ejecutó nada.")
-        await agente.grafo.ainvoke(Command(resume=decision), _config(thread_id))
+        await _correr(agente, Command(resume=decision), thread_id, al_actualizar)
         return await _resultado(agente, thread_id)

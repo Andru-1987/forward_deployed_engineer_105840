@@ -10,17 +10,17 @@ funciones, así los tests usan fakes y no gastan Cohere ni necesitan la API.
 
     uv run python -m agente.grafo        # imprime el diagrama Mermaid
 """
-import os
 from typing import Awaitable, Callable
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from .config import cargar_config
 from .decision import Decision, decidir_por_reglas
 from .estado import EstadoAgente, ultima_pregunta
 from .mcp_cliente import ErrorHerramienta
 
-MAX_PASOS = int(os.getenv("AGENTE_MAX_PASOS", "6"))
+MAX_PASOS = cargar_config().max_pasos  # config.toml; la variable AGENTE_MAX_PASOS lo pisa
 MAX_FRAGMENTOS = 4      # fragmentos que aporta UNA búsqueda en el RAG
 MAX_EVIDENCIA = 8       # evidencia total acumulada (RAG + API): el prompt (en T7) no crece sin control
 MAX_CARACTERES = 600
