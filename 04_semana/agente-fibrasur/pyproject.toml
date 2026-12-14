@@ -14,6 +14,8 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8"]
+# La UI visual (ui/app.py). Solo si vas a usarla:  uv sync --group ui   (o: make ui)
+ui = ["streamlit>=1.40"]
 # Lo que importa el RAG de la Semana 3 (03_semana/rag-tiendasur). Solo si vas a usar el RAG real:
 #   uv sync --group rag
 rag = [
